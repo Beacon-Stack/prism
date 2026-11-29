@@ -68,7 +68,7 @@ function AppIcon() {
 function DocsLink() {
   return (
     <a
-      href="https://prism.video/docs"
+      href="https://beaconstack.io/prism"
       target="_blank"
       rel="noopener noreferrer"
       style={{
