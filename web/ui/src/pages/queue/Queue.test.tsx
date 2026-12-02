@@ -57,4 +57,56 @@ describe("Queue", () => {
       expect(screen.getAllByText("Downloading").length).toBeGreaterThanOrEqual(1)
     );
   });
+
+  it("shows speed and connected seeders for a measured download", async () => {
+    server.use(
+      http.get("/api/v1/queue", () =>
+        HttpResponse.json([
+          {
+            ...queueItemFixture,
+            status: "downloading",
+            health: {
+              slow: false,
+              download_rate: 5 * 1024 * 1024,
+              eta_seconds: 3 * 3600,
+              tracker_known: true,
+              tracker_seeders: 40,
+              connected_seeds: 25,
+              checked_at: "2026-12-02T12:00:00Z",
+            },
+          },
+        ]),
+      ),
+    );
+    renderPage();
+    expect(await screen.findByText(/about 3 hours left · connected to 25 of 40 seeders/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("warns about a slow download and offers to find a faster release", async () => {
+    server.use(
+      http.get("/api/v1/queue", () =>
+        HttpResponse.json([
+          {
+            ...queueItemFixture,
+            status: "downloading",
+            health: {
+              slow: true,
+              reason: "About 21 hours left at this speed: connected to 3 of the 32 seeders trackers report.",
+              download_rate: 600000,
+              eta_seconds: 21 * 3600,
+              tracker_known: true,
+              tracker_seeders: 32,
+              connected_seeds: 3,
+              checked_at: "2026-12-02T12:00:00Z",
+            },
+          },
+        ]),
+      ),
+    );
+    renderPage();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Slow download. About 21 hours left at this speed: connected to 3 of the 32 seeders trackers report.");
+    expect(screen.getByRole("button", { name: "Find a faster release" })).toBeInTheDocument();
+  });
 });

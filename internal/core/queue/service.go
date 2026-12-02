@@ -27,6 +27,9 @@ type Item struct {
 	ClientItemID     string
 	DownloadClientID string
 	GrabbedAt        time.Time
+	// Health is nil until a poll has measured the download, and for
+	// download clients that can't report speed and swarm.
+	Health *Health
 }
 
 // DownloaderClient is the minimal interface the queue service needs from the
@@ -41,11 +44,13 @@ type Service struct {
 	downloader DownloaderClient
 	bus        *events.Bus
 	logger     *slog.Logger
+	health     healthBook
+	now        func() time.Time
 }
 
 // NewService creates a new queue Service.
 func NewService(q dbgen.Querier, downloader DownloaderClient, bus *events.Bus, logger *slog.Logger) *Service {
-	return &Service{q: q, downloader: downloader, bus: bus, logger: logger}
+	return &Service{q: q, downloader: downloader, bus: bus, logger: logger, now: time.Now}
 }
 
 // GetQueue returns all active downloads (those with a client_item_id that are
@@ -74,6 +79,9 @@ func (s *Service) GetQueue(ctx context.Context) ([]Item, error) {
 		}
 		if g.DownloadClientID != nil {
 			item.DownloadClientID = *g.DownloadClientID
+		}
+		if h, ok := s.health.get(g.ID); ok {
+			item.Health = &h
 		}
 		items = append(items, item)
 	}
@@ -141,6 +149,11 @@ func (s *Service) PollAndUpdate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listing active grabs: %w", err)
 	}
+	active := make(map[string]bool, len(grabs))
+	for _, g := range grabs {
+		active[g.ID] = true
+	}
+	s.health.keepOnly(active)
 	if len(grabs) == 0 {
 		return nil
 	}
@@ -212,6 +225,8 @@ func (s *Service) pollClient(ctx context.Context, clientID string, grabs []dbgen
 			continue
 		}
 
+		s.measure(ctx, client, g, item.Status)
+
 		newStatus := string(item.Status)
 		if newStatus == g.DownloadStatus && item.Downloaded == g.DownloadedBytes {
 			continue // no change
@@ -235,6 +250,33 @@ func (s *Service) pollClient(ctx context.Context, clientID string, grabs []dbgen
 		}
 	}
 	return nil
+}
+
+// measure records how a downloading grab is doing, when its client can
+// say. The first time a download turns slow it is also logged.
+func (s *Service) measure(ctx context.Context, client plugin.DownloadClient, g dbgen.GrabHistory, status plugin.DownloadStatus) {
+	reporter, ok := client.(transferReporter)
+	if !ok || g.ClientItemID == nil {
+		return
+	}
+	if status != plugin.StatusDownloading {
+		s.health.forget(g.ID)
+		return
+	}
+	t, err := reporter.Transfer(ctx, *g.ClientItemID)
+	if err != nil {
+		s.logger.Debug("queue: could not measure download", "grab_id", g.ID, "error", err)
+		return
+	}
+	now := s.now()
+	grabbedAt, _ := time.Parse(time.RFC3339, g.GrabbedAt)
+	h := assess(t, now.Sub(grabbedAt), now)
+	prev, had := s.health.get(g.ID)
+	s.health.set(g.ID, h)
+	if h.Slow && !(had && prev.Slow) {
+		s.logger.Warn("queue: download is slow",
+			"grab_id", g.ID, "movie_id", g.MovieID, "release", g.ReleaseTitle, "reason", h.Reason)
+	}
 }
 
 func (s *Service) fireTransitionEvent(ctx context.Context, g dbgen.GrabHistory, newStatus, contentPath string) {

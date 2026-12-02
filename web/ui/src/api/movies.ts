@@ -210,6 +210,9 @@ export interface GrabReleaseRequest {
   protocol: string;
   download_url: string;
   size: number;
+  // Grab ID of this movie's active download to remove in favour of this
+  // release (a swap).
+  replace_grab_id?: string;
 }
 
 export function useGrabRelease() {
