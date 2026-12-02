@@ -20,6 +20,7 @@ type Line = {
   releases: unknown[];
   indexers: { indexer_id: string; indexer_name: string; results: number; error?: string; pending?: boolean; searching?: boolean }[];
   done: boolean;
+  checking_seeds?: boolean;
 };
 
 // serve answers the stream with these lines; gate (if given) holds back
@@ -126,5 +127,32 @@ describe("ManualSearchModal theater recordings", () => {
     serve([{ releases: [cam], indexers, done: true }]);
     renderWithProviders(<Window />);
     expect(await screen.findByText("Only theater recordings (CAM/TS) found.")).toBeInTheDocument();
+  });
+
+  it("shows tracker-checked seed counts next to what the indexer listed", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const indexers = [{ indexer_id: "fast", indexer_name: "Fast", results: 1 }];
+    serve(
+      [
+        { releases: [{ ...fastRelease, seeds: 80 }], indexers, done: false, checking_seeds: true },
+        {
+          releases: [{ ...fastRelease, seeds: 3, peers: 1, seeds_verified: true, advertised_seeds: 80 }],
+          indexers,
+          done: true,
+        },
+      ],
+      gate,
+    );
+    renderWithProviders(<Window />);
+
+    expect(await screen.findByText("Checking seed counts with trackers…")).toBeInTheDocument();
+    expect(screen.getByText("80")).toBeInTheDocument();
+
+    release();
+    expect(await screen.findByLabelText("Checked with trackers")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(screen.getByText("80")).toHaveStyle({ textDecoration: "line-through" });
+    await waitFor(() => expect(screen.queryByText("Checking seed counts with trackers…")).not.toBeInTheDocument());
   });
 });

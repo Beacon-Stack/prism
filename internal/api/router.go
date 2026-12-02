@@ -43,6 +43,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/stats"
 	"github.com/beacon-stack/prism/internal/core/tag"
 	"github.com/beacon-stack/prism/internal/core/watchsync"
@@ -220,6 +221,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 				cfg.IndexerService, cfg.MovieService, cfg.DownloaderService,
 				cfg.BlocklistService, cfg.QualityService, cfg.CustomFormatService, cfg.TagService, cfg.Bus, cfg.Logger,
 			)
+			autoSvc.SetSeedChecker(seedcheck.NewService(cfg.DownloaderService))
 		}
 		v1.RegisterReleaseRoutes(humaAPI, cfg.IndexerService, cfg.MovieService, cfg.DownloaderService, cfg.BlocklistService, cfg.QualityService, autoSvc, cfg.Logger)
 

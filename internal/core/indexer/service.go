@@ -71,6 +71,11 @@ type SearchResult struct {
 	// skips any row with non-empty FilterReasons. Hiding rows outright
 	// creates content-loss traps, which is why we tag instead of drop.
 	FilterReasons []string
+	// SeedsVerified is true when Seeds and Peers hold what trackers
+	// reported just now (see ApplyVerifiedSeeds), not the indexer's
+	// figure, which is then kept in AdvertisedSeeds.
+	SeedsVerified   bool
+	AdvertisedSeeds int
 }
 
 // maxConcurrentIndexerSearches bounds in-flight indexer HTTP searches across

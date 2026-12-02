@@ -19,6 +19,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	"github.com/beacon-stack/prism/internal/core/quality"
+	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/pkg/plugin"
 )
@@ -33,21 +34,24 @@ type releaseBody struct {
 	// release. The grab endpoint needs this to attribute the row in
 	// grab_history; without it the Top Indexers stats card stays
 	// permanently empty even after successful downloads.
-	IndexerID      string                `json:"indexer_id,omitempty"`
-	Protocol       string                `json:"protocol"`
-	DownloadURL    string                `json:"download_url"`
-	InfoURL        string                `json:"info_url,omitempty"`
-	Size           int64                 `json:"size"`
-	Seeds          int                   `json:"seeds,omitempty"`
-	Peers          int                   `json:"peers,omitempty"`
-	AgeDays        float64               `json:"age_days,omitempty"`
-	Quality        plugin.Quality        `json:"quality"`
-	Edition        string                `json:"edition,omitempty"      doc:"Detected edition (e.g. Director's Cut, Extended)"`
-	QualityScore   int                   `json:"quality_score"`
-	ScoreBreakdown plugin.ScoreBreakdown `json:"score_breakdown"`
-	OtherSources   []string              `json:"other_sources,omitempty" doc:"Other indexer names that reported this same torrent (matched by info_hash); seed/peer counts above are the median across all sources"`
-	FilterReasons  []string              `json:"filter_reasons,omitempty" doc:"Reasons this release was flagged by safety filters (min seeders, blocklist, etc.). Auto-grab skips flagged rows; manual-search shows them grayed-out with an override option."`
-	Conflicts      []conflict.Conflict   `json:"conflicts,omitempty" doc:"Regressions compared to current file on disk"`
+	IndexerID       string                `json:"indexer_id,omitempty"`
+	Protocol        string                `json:"protocol"`
+	DownloadURL     string                `json:"download_url"`
+	InfoURL         string                `json:"info_url,omitempty"`
+	InfoHash        string                `json:"info_hash,omitempty" doc:"BitTorrent info hash, when the indexer gives one"`
+	Size            int64                 `json:"size"`
+	Seeds           int                   `json:"seeds,omitempty"`
+	Peers           int                   `json:"peers,omitempty"`
+	AgeDays         float64               `json:"age_days,omitempty"`
+	Quality         plugin.Quality        `json:"quality"`
+	Edition         string                `json:"edition,omitempty"      doc:"Detected edition (e.g. Director's Cut, Extended)"`
+	QualityScore    int                   `json:"quality_score"`
+	ScoreBreakdown  plugin.ScoreBreakdown `json:"score_breakdown"`
+	OtherSources    []string              `json:"other_sources,omitempty" doc:"Other indexer names that reported this same torrent (matched by info_hash); seed/peer counts above are the median across all sources"`
+	SeedsVerified   bool                  `json:"seeds_verified,omitempty" doc:"True when seeds and peers are what trackers reported just now, not the indexer's listing"`
+	AdvertisedSeeds int                   `json:"advertised_seeds,omitempty" doc:"The indexer's seed count, when seeds_verified is true"`
+	FilterReasons   []string              `json:"filter_reasons,omitempty" doc:"Reasons this release was flagged by safety filters (min seeders, blocklist, etc.). Auto-grab skips flagged rows; manual-search shows them grayed-out with an override option."`
+	Conflicts       []conflict.Conflict   `json:"conflicts,omitempty" doc:"Regressions compared to current file on disk"`
 	// AlreadyGrabbedAt, when set, means a grab_history row exists for
 	// this release's GUID. The UI badges the row "already grabbed" and
 	// asks for confirmation before grabbing again. Other AlreadyGrabbed*
@@ -171,23 +175,26 @@ func indexLatestGrabsByGUID(rows []dbgen.GrabHistory) map[string]dbgen.GrabHisto
 
 func indexerResultToBody(r indexer.SearchResult) *releaseBody {
 	return &releaseBody{
-		GUID:           r.GUID,
-		Title:          r.Title,
-		Indexer:        r.Indexer,
-		IndexerID:      r.IndexerID,
-		Protocol:       string(r.Protocol),
-		DownloadURL:    r.DownloadURL,
-		InfoURL:        r.InfoURL,
-		Size:           r.Size,
-		Seeds:          r.Seeds,
-		Peers:          r.Peers,
-		AgeDays:        r.AgeDays,
-		Quality:        r.Quality,
-		Edition:        r.Edition,
-		QualityScore:   r.QualityScore,
-		ScoreBreakdown: r.ScoreBreakdown,
-		OtherSources:   r.OtherSources,
-		FilterReasons:  r.FilterReasons,
+		GUID:            r.GUID,
+		Title:           r.Title,
+		Indexer:         r.Indexer,
+		IndexerID:       r.IndexerID,
+		Protocol:        string(r.Protocol),
+		DownloadURL:     r.DownloadURL,
+		InfoURL:         r.InfoURL,
+		InfoHash:        r.InfoHash,
+		Size:            r.Size,
+		Seeds:           r.Seeds,
+		Peers:           r.Peers,
+		AgeDays:         r.AgeDays,
+		Quality:         r.Quality,
+		Edition:         r.Edition,
+		QualityScore:    r.QualityScore,
+		ScoreBreakdown:  r.ScoreBreakdown,
+		OtherSources:    r.OtherSources,
+		FilterReasons:   r.FilterReasons,
+		SeedsVerified:   r.SeedsVerified,
+		AdvertisedSeeds: r.AdvertisedSeeds,
 	}
 }
 
@@ -200,6 +207,12 @@ func indexerResultToBody(r indexer.SearchResult) *releaseBody {
 // qualitySvc may be nil; in that case score breakdowns are omitted from responses.
 // autoSearchSvc may be nil; in that case auto-search endpoints are not registered.
 func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *movie.Service, downloaderSvc *downloader.Service, blocklistSvc *blocklist.Service, qualitySvc *quality.Service, autoSearchSvc *autosearch.Service, logger *slog.Logger) {
+	// Seed counts are checked through Haul, when there is one.
+	var seedSvc *seedcheck.Service
+	if downloaderSvc != nil {
+		seedSvc = seedcheck.NewService(downloaderSvc)
+	}
+
 	// GET /api/v1/movies/{id}/releases
 	huma.Register(api, huma.Operation{
 		OperationID: "search-releases",
@@ -213,6 +226,7 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 			return nil, err
 		}
 		results, searchErr := indexerSvc.Search(ctx, rs.query, nil)
+		rs.verifySeeds(ctx, seedSvc, indexerSvc, results, logger)
 		bodies := rs.bodies(results)
 		if len(bodies) == 0 && searchErr != nil {
 			return nil, huma.NewError(http.StatusBadGateway, searchErr.Error())
@@ -222,7 +236,7 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 
 	// GET /api/v1/movies/{id}/releases/stream: the same search, sent as
 	// it happens, for the search window.
-	registerReleaseStream(api, indexerSvc, movieSvc, qualitySvc)
+	registerReleaseStream(api, indexerSvc, movieSvc, qualitySvc, seedSvc, logger)
 
 	// POST /api/v1/movies/{id}/releases/grab
 	huma.Register(api, huma.Operation{

@@ -44,7 +44,7 @@ func applyMinSeedersFilter(results []SearchResult, minByIndexer map[string]int) 
 			fresh := r.AgeDays < 0.5 && len(titleIndexers[r.Title]) >= 2
 			if !fresh {
 				r.FilterReasons = append(r.FilterReasons,
-					fmt.Sprintf("below minimum seeders (%d < %d)", r.Seeds, minSeeds))
+					fmt.Sprintf("%s (%d < %d)", minSeedersReasonPrefix, r.Seeds, minSeeds))
 			}
 		}
 	}
