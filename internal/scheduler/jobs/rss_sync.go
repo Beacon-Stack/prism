@@ -158,6 +158,7 @@ func runRSSSync(
 			)
 			continue
 		}
+		idxSvc.NoteAdvertisedSeeds(ctx, best.IndexerID, best.GUID, best.ListedSeeds())
 
 		logger.Info("auto-grabbed release",
 			"movie_id", m.ID,

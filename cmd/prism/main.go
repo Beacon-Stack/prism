@@ -334,6 +334,7 @@ func run() error {
 	}
 	downloaderSvc := downloader.NewService(queries, registry.Default, bus)
 	queueSvc := queue.NewService(queries, downloaderSvc, bus, logger)
+	queueSvc.SetSeedRecorder(indexerSvc)
 
 	tagSvc := tag.NewService(queries)
 	cfSvc := customformat.NewService(queries)

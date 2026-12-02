@@ -51,6 +51,7 @@ type releaseBody struct {
 	OtherSources    []string              `json:"other_sources,omitempty" doc:"Other indexer names that reported this same torrent (matched by info_hash); seed/peer counts above are the median across all sources"`
 	SeedsVerified   bool                  `json:"seeds_verified,omitempty" doc:"True when seeds and peers are what trackers reported just now, not the indexer's listing"`
 	AdvertisedSeeds int                   `json:"advertised_seeds,omitempty" doc:"The indexer's seed count, when seeds_verified is true"`
+	SeedsEstimated  bool                  `json:"seeds_estimated,omitempty" doc:"True when seeds is the indexer's figure scaled down by its record of inflating seed counts; advertised_seeds holds what it listed"`
 	FilterReasons   []string              `json:"filter_reasons,omitempty" doc:"Reasons this release was flagged by safety filters (min seeders, blocklist, etc.). Auto-grab skips flagged rows; manual-search shows them grayed-out with an override option."`
 	Conflicts       []conflict.Conflict   `json:"conflicts,omitempty" doc:"Regressions compared to current file on disk"`
 	// AlreadyGrabbedAt, when set, means a grab_history row exists for
@@ -104,7 +105,11 @@ type grabReleaseBody struct {
 	// ReplaceGrabID swaps releases: the movie's active download with this
 	// grab ID is removed, with its partial data, once the new release has
 	// been accepted by the download client.
-	ReplaceGrabID string `json:"replace_grab_id,omitempty" doc:"Grab ID of this movie's active download to remove in favour of this release"`
+	// UncheckedSeeds is the indexer's seed count for a release whose
+	// count was not checked with trackers. It is compared with what the
+	// download finds, to learn how far the indexer can be trusted.
+	UncheckedSeeds int    `json:"unchecked_seeds,omitempty" doc:"The indexer's listed seed count, when it was not checked with trackers"`
+	ReplaceGrabID  string `json:"replace_grab_id,omitempty" doc:"Grab ID of this movie's active download to remove in favour of this release"`
 }
 
 type grabOutput struct {
@@ -200,6 +205,7 @@ func indexerResultToBody(r indexer.SearchResult) *releaseBody {
 		FilterReasons:   r.FilterReasons,
 		SeedsVerified:   r.SeedsVerified,
 		AdvertisedSeeds: r.AdvertisedSeeds,
+		SeedsEstimated:  r.SeedsEstimated,
 	}
 }
 
@@ -391,6 +397,8 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 			)
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to record grab: "+err.Error())
 		}
+
+		indexerSvc.NoteAdvertisedSeeds(ctx, input.Body.IndexerID, input.Body.GUID, input.Body.UncheckedSeeds)
 
 		grabbedAt, _ := time.Parse(time.RFC3339, history.GrabbedAt)
 		out := &grabHistoryBody{

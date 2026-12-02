@@ -157,6 +157,9 @@ export interface Release {
   // True when seeds and peers are what trackers reported just now; the
   // indexer's own figure is then in advertised_seeds.
   seeds_verified?: boolean;
+  // True when seeds is the indexer's figure scaled down by its record of
+  // inflating seed counts; advertised_seeds holds what it listed.
+  seeds_estimated?: boolean;
   advertised_seeds?: number;
   info_hash?: string;
   age_days?: number;
@@ -413,6 +416,15 @@ export interface IndexerConfig {
   min_seeders: number;
   created_at: string;
   updated_at: string;
+  // Set once the indexer's listed seed counts have been compared with
+  // what trackers report.
+  seed_accuracy?: SeedAccuracy;
+}
+
+export interface SeedAccuracy {
+  samples: number; // releases compared in the last 60 days
+  ratio: number; // tracker-reported seeds per listed seed
+  discounted: boolean; // unchecked counts are scaled down by ratio
 }
 
 export interface IndexerRequest {

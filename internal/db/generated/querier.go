@@ -124,6 +124,7 @@ type Querier interface {
 	ListImportListConfigs(ctx context.Context) ([]ImportListConfig, error)
 	ListImportListTagIDs(ctx context.Context, importListID string) ([]string, error)
 	ListIndexerConfigs(ctx context.Context) ([]IndexerConfig, error)
+	ListIndexerSeedAccuracy(ctx context.Context, checkedAt string) ([]ListIndexerSeedAccuracyRow, error)
 	ListIndexerTagIDs(ctx context.Context, indexerID string) ([]string, error)
 	ListLibraries(ctx context.Context) ([]Library, error)
 	ListLibraryFileCandidates(ctx context.Context, libraryID string) ([]LibraryFileCandidate, error)
@@ -165,11 +166,18 @@ type Querier interface {
 	ListUnmatchedLibraryFileCandidates(ctx context.Context, libraryID string) ([]LibraryFileCandidate, error)
 	ListUnscannedMovieFiles(ctx context.Context) ([]ListUnscannedMovieFilesRow, error)
 	MarkGrabRemoved(ctx context.Context, id string) error
+	// A grabbed release whose seed count could not be checked beforehand.
+	// SetObservedSeeds fills in the other half once it is downloading.
+	NoteAdvertisedSeeds(ctx context.Context, arg NoteAdvertisedSeedsParams) error
 	PruneActivities(ctx context.Context, createdAt string) error
+	PruneIndexerSeedChecks(ctx context.Context, checkedAt string) error
 	PruneOldStorageSnapshots(ctx context.Context, capturedAt string) error
 	// Removes candidates that were not seen in the current scan (scanned_at < cutoff).
 	PruneStaleLibraryFileCandidates(ctx context.Context, arg PruneStaleLibraryFileCandidatesParams) error
 	QualityProfileInUse(ctx context.Context, arg QualityProfileInUseParams) (int64, error)
+	// A release whose advertised and tracker-reported seed counts are both
+	// known. A later check of the same release replaces the earlier one.
+	RecordIndexerSeedCheck(ctx context.Context, arg RecordIndexerSeedCheckParams) error
 	SetCustomFormatScore(ctx context.Context, arg SetCustomFormatScoreParams) error
 	// Download client tag operations.
 	SetDownloadClientTags(ctx context.Context, downloadClientID string) error
@@ -179,6 +187,7 @@ type Querier interface {
 	SetLibraryFileCandidateMatch(ctx context.Context, arg SetLibraryFileCandidateMatchParams) error
 	// Movie tag operations.
 	SetMovieTags(ctx context.Context, movieID string) error
+	SetObservedSeeds(ctx context.Context, arg SetObservedSeedsParams) error
 	SetSetting(ctx context.Context, arg SetSettingParams) error
 	SumMovieFileSizesByLibrary(ctx context.Context, libraryID string) (interface{}, error)
 	UpdateCollectionCounts(ctx context.Context, arg UpdateCollectionCountsParams) error

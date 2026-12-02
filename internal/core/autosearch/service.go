@@ -398,6 +398,9 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 			}
 			return nil, fmt.Errorf("recording grab history: %w", grabErr)
 		}
+		if !r.SeedsVerified {
+			s.indexerSvc.NoteAdvertisedSeeds(ctx, r.IndexerID, r.GUID, r.ListedSeeds())
+		}
 
 		s.logger.Info("auto-search: grabbed release",
 			"movie_id", movieID,
