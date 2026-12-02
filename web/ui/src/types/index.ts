@@ -247,6 +247,22 @@ export interface QueueItem {
   download_client_id?: string;
   client_item_id?: string;
   grabbed_at: string;
+  // Set once the download has been measured, for download clients that
+  // report speed and swarm (Haul).
+  health?: QueueHealth;
+}
+
+export interface QueueHealth {
+  // True when the download would take many hours at its current speed.
+  slow: boolean;
+  reason?: string;
+  download_rate: number; // bytes per second
+  eta_seconds?: number; // absent when it isn't moving
+  // False when no tracker answered, so tracker_seeders means nothing.
+  tracker_known: boolean;
+  tracker_seeders: number;
+  connected_seeds: number;
+  checked_at: string;
 }
 
 // Libraries

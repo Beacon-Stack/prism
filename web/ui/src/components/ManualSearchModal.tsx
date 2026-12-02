@@ -381,9 +381,12 @@ interface ManualSearchModalProps {
   movieId: string;
   movieTitle: string;
   onClose: () => void;
+  // When set, grabbing a release swaps it in for this active download:
+  // the old one is removed, with its partial data.
+  replaceGrabId?: string;
 }
 
-export function ManualSearchModal({ movieId, movieTitle, onClose }: ManualSearchModalProps) {
+export function ManualSearchModal({ movieId, movieTitle, onClose, replaceGrabId }: ManualSearchModalProps) {
   const { data, isLoading, error, refetch, isFetching } = useMovieReleases(movieId);
   const allReleases = data?.releases;
   const [showTheater, setShowTheater] = useState(false);
@@ -516,6 +519,7 @@ export function ManualSearchModal({ movieId, movieTitle, onClose }: ManualSearch
         protocol: release.protocol,
         download_url: release.download_url,
         size: release.size,
+        replace_grab_id: replaceGrabId,
       };
       setPendingGuids((prev) => new Set([...prev, release.guid]));
       grab.mutate(body, {
@@ -526,8 +530,10 @@ export function ManualSearchModal({ movieId, movieTitle, onClose }: ManualSearch
             return n;
           });
           setGrabbedGuids((prev) => new Set([...prev, release.guid]));
-          toast.success("Sent to download client");
-          if (shouldCloseOnGrab()) {
+          toast.success(replaceGrabId ? "Swapped: the old download was removed" : "Sent to download client");
+          // After a swap the download being replaced is gone, so the
+          // window has nothing left to swap.
+          if (replaceGrabId || shouldCloseOnGrab()) {
             onClose();
           }
         },
@@ -550,7 +556,7 @@ export function ManualSearchModal({ movieId, movieTitle, onClose }: ManualSearch
         },
       });
     },
-    [movieId, grab, confirm, onClose],
+    [movieId, grab, confirm, onClose, replaceGrabId],
   );
 
   const liveCount = releases?.filter((r) => (r.seeds ?? 0) > 0).length ?? 0;
@@ -708,6 +714,12 @@ export function ManualSearchModal({ movieId, movieTitle, onClose }: ManualSearch
           <div style={{ margin: "12px 20px 0", fontSize: 12, color: "var(--color-text-muted)", display: "flex", alignItems: "center", gap: 8 }}>
             <Loader2 size={13} style={{ color: "var(--color-accent)", animation: "spin 1s linear infinite", flexShrink: 0 }} />
             Still waiting on {waitingOn.map((o) => o.indexer_name).join(", ")}
+          </div>
+        )}
+
+        {replaceGrabId && (
+          <div role="note" style={{ margin: "12px 20px 0", fontSize: 12, color: "var(--color-warning)" }}>
+            Grabbing a release here replaces the current download and deletes what it has downloaded so far.
           </div>
         )}
 

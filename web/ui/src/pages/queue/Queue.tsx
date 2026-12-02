@@ -4,7 +4,45 @@ import { useQueue, useRemoveFromQueue, useBlocklistQueueItem } from "@/api/queue
 import { formatBytes, formatDate } from "@/lib/utils";
 import StatusBadge from "@/components/StatusBadge";
 import TableScroll from "@beacon-shared/TableScroll";
-import type { QueueItem } from "@/types";
+import type { QueueItem, QueueHealth } from "@/types";
+import { ManualSearchModal } from "@/components/ManualSearchModal";
+import { useMovie } from "@/api/movies";
+
+// roughDuration renders seconds as "40 minutes", "9 hours" or "3 days".
+function roughDuration(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 90) return `${Math.max(1, minutes)} minute${minutes === 1 ? "" : "s"}`;
+  const hours = Math.round(seconds / 3600);
+  if (hours < 48) return `${hours} hours`;
+  return `${Math.round(hours / 24)} days`;
+}
+
+// healthLine is the one-line reading under a download's progress bar:
+// speed, time left, and how many of the reported seeders are connected.
+function healthLine(h: QueueHealth): string {
+  const parts = [`${formatBytes(h.download_rate)}/s`];
+  if (h.eta_seconds) parts.push(`about ${roughDuration(h.eta_seconds)} left`);
+  parts.push(
+    h.tracker_known
+      ? `connected to ${h.connected_seeds} of ${h.tracker_seeders} seeders`
+      : `connected to ${h.connected_seeds} seeders`,
+  );
+  return parts.join(" · ");
+}
+
+// SwapWindow is the release search opened from a slow download: picking
+// a release there replaces the download.
+function SwapWindow({ item, onClose }: { item: QueueItem; onClose: () => void }) {
+  const { data: movie } = useMovie(item.movie_id);
+  return (
+    <ManualSearchModal
+      movieId={item.movie_id}
+      movieTitle={movie?.title ?? item.release_title}
+      replaceGrabId={item.id}
+      onClose={onClose}
+    />
+  );
+}
 
 function progressPct(item: QueueItem): number {
   if (!item.size || item.size === 0) return 0;
@@ -51,6 +89,8 @@ function QueueRow({
 }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
+  const [swapping, setSwapping] = useState(false);
+  const health = item.status === "downloading" ? item.health : undefined;
   const remove = useRemoveFromQueue();
   const blocklist = useBlocklistQueueItem();
 
@@ -161,6 +201,32 @@ function QueueRow({
               {item.release_title}
             </Link>
             <ProgressBar pct={pct} status={item.status} />
+            {health && (
+              <div style={{ fontSize: 11, color: "var(--color-text-muted)" }}>{healthLine(health)}</div>
+            )}
+            {health?.slow && (
+              <div
+                role="alert"
+                style={{ fontSize: 12, color: "var(--color-warning)", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}
+              >
+                <span>Slow download. {health.reason}</span>
+                <button
+                  onClick={() => setSwapping(true)}
+                  style={{
+                    background: "transparent",
+                    border: "1px solid var(--color-warning)",
+                    borderRadius: 5,
+                    padding: "2px 10px",
+                    fontSize: 12,
+                    color: "var(--color-warning)",
+                    cursor: "pointer",
+                  }}
+                >
+                  Find a faster release
+                </button>
+              </div>
+            )}
+            {swapping && <SwapWindow item={item} onClose={() => setSwapping(false)} />}
           </div>
         </td>
 

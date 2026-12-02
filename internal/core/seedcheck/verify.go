@@ -12,8 +12,9 @@ import (
 // few seconds; this only stops a stuck Haul from holding a search up.
 const verifyTimeout = 20 * time.Second
 
-// VerifyResults swaps the advertised seed counts of the first max torrent
-// results that keep accepts (nil accepts all) for what trackers report,
+// VerifyResults swaps the advertised seed counts of the first max
+// checkable torrent results that keep accepts (nil accepts all) for what
+// trackers report,
 // re-flagging and re-ordering results in place. See
 // indexer.Service.ApplyVerifiedSeeds for what changes.
 //
@@ -29,7 +30,11 @@ func (s *Service) VerifyResults(ctx context.Context, indexerSvc *indexer.Service
 		if r.Protocol != plugin.ProtocolTorrent || (keep != nil && !keep(r)) {
 			continue
 		}
-		candidates = append(candidates, Candidate{GUID: r.GUID, InfoHash: r.InfoHash, DownloadURL: r.DownloadURL})
+		// Releases with no info hash don't use up the allowance.
+		c := Candidate{GUID: r.GUID, InfoHash: r.InfoHash, DownloadURL: r.DownloadURL}
+		if c.Checkable() {
+			candidates = append(candidates, c)
+		}
 	}
 	if len(candidates) == 0 {
 		return 0, 0, nil

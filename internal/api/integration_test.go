@@ -2289,3 +2289,61 @@ func TestIntegration_ReleasesStream(t *testing.T) {
 		t.Errorf("list endpoint %v", list)
 	}
 }
+
+// A grab for a movie that is already downloading is refused, unless it
+// names the active download to replace: then the old one is removed and
+// the new one takes its place.
+func TestIntegration_Grab_ReplacesActiveDownload(t *testing.T) {
+	q := testutil.NewTestDB(t)
+	h := newIntegrationRouterFromDB(t, q)
+	m := testutil.SeedMovie(t, q)
+
+	rec := do(t, h, http.MethodPost, "/api/v1/download-clients", map[string]any{
+		"name": "qB", "kind": "qbittorrent", "enabled": true,
+		"settings": map[string]any{"url": "http://qbittorrent:8080"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("creating download client = %d; body: %s", rec.Code, rec.Body)
+	}
+
+	grab := func(title, replace string) *httptest.ResponseRecorder {
+		body := map[string]any{
+			"guid": title, "title": title, "protocol": "torrent",
+			"download_url": "magnet:?xt=urn:btih:e153b91ee97f0908aee5fd6b9ac1b77340543365", "size": 1000,
+		}
+		if replace != "" {
+			body["replace_grab_id"] = replace
+		}
+		return do(t, h, http.MethodPost, "/api/v1/movies/"+m.ID+"/releases/grab", body)
+	}
+
+	rec = grab("Slow.Release.2160p.REMUX", "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first grab = %d; body: %s", rec.Code, rec.Body)
+	}
+	var first struct {
+		ID string `json:"id"`
+	}
+	mustDecode(t, rec, &first)
+
+	if rec = grab("Fast.Release.2160p.BluRay", ""); rec.Code != http.StatusConflict {
+		t.Fatalf("second grab without replace = %d, want 409; body: %s", rec.Code, rec.Body)
+	}
+	if rec = grab("Fast.Release.2160p.BluRay", "not-the-active-grab"); rec.Code != http.StatusConflict {
+		t.Fatalf("grab replacing the wrong ID = %d, want 409; body: %s", rec.Code, rec.Body)
+	}
+
+	rec = grab("Fast.Release.2160p.BluRay", first.ID)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("replacing grab = %d; body: %s", rec.Code, rec.Body)
+	}
+
+	rec = do(t, h, http.MethodGet, "/api/v1/queue", nil)
+	var queue []struct {
+		ReleaseTitle string `json:"release_title"`
+	}
+	mustDecode(t, rec, &queue)
+	if len(queue) != 1 || queue[0].ReleaseTitle != "Fast.Release.2160p.BluRay" {
+		t.Fatalf("queue after the swap = %+v, want only the new release", queue)
+	}
+}

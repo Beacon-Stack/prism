@@ -223,7 +223,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			)
 			autoSvc.SetSeedChecker(seedcheck.NewService(cfg.DownloaderService))
 		}
-		v1.RegisterReleaseRoutes(humaAPI, cfg.IndexerService, cfg.MovieService, cfg.DownloaderService, cfg.BlocklistService, cfg.QualityService, autoSvc, cfg.Logger)
+		v1.RegisterReleaseRoutes(humaAPI, cfg.IndexerService, cfg.MovieService, cfg.DownloaderService, cfg.BlocklistService, cfg.QualityService, autoSvc, cfg.QueueService, cfg.Logger)
 
 		v1.RegisterHistoryRoutes(humaAPI, cfg.IndexerService)
 	}

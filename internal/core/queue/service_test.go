@@ -10,6 +10,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/queue"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/pkg/plugin"
+	"github.com/beacon-stack/prism/plugins/downloaders/haul"
 )
 
 // testLogger returns a slog.Logger that discards all output so tests don't
@@ -293,4 +294,53 @@ func (c *branchingClient) Status(_ context.Context, id string) (plugin.QueueItem
 		return plugin.QueueItem{}, err
 	}
 	return c.results[id], nil
+}
+
+// measuringClient is a download client that can also report speed and
+// swarm, as Haul can.
+type measuringClient struct {
+	stubClient
+	transfer haul.Transfer
+}
+
+func (c *measuringClient) Transfer(_ context.Context, _ string) (haul.Transfer, error) {
+	return c.transfer, nil
+}
+
+// TestPollAndUpdate_FlagsSlowDownload pins that the queue carries a
+// warning for a download that will take most of a day, and drops it once
+// the download is no longer active.
+func TestPollAndUpdate_FlagsSlowDownload(t *testing.T) {
+	const gb = int64(1) << 30
+	q := &stubQuerier{activeGrabs: []dbgen.GrabHistory{activeGrab("g1", "m1")}}
+	c := &measuringClient{
+		stubClient: stubClient{statusResult: plugin.QueueItem{Status: plugin.StatusDownloading, Downloaded: 1000}},
+		transfer:   haul.Transfer{Size: 80 * gb, Downloaded: 36 * gb, DownloadRate: 600_000, TrackerKnown: true, TrackerSeeders: 32, ConnectedSeeds: 3},
+	}
+	svc := queue.NewService(q, &stubDownloader{client: c}, nil, testLogger())
+
+	if items, _ := svc.GetQueue(context.Background()); len(items) != 1 || items[0].Health != nil {
+		t.Fatalf("before any poll the item should have no health, got %+v", items)
+	}
+	if err := svc.PollAndUpdate(context.Background()); err != nil {
+		t.Fatalf("PollAndUpdate: %v", err)
+	}
+	items, err := svc.GetQueue(context.Background())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("GetQueue = %v, %v", items, err)
+	}
+	h := items[0].Health
+	if h == nil || !h.Slow || h.ConnectedSeeds != 3 || h.TrackerSeeders != 32 || h.Reason == "" {
+		t.Fatalf("health = %+v, want slow with 3 of 32 seeders", h)
+	}
+
+	// Once the grab leaves the active list its health goes too.
+	q.activeGrabs = nil
+	if err := svc.PollAndUpdate(context.Background()); err != nil {
+		t.Fatalf("PollAndUpdate: %v", err)
+	}
+	q.activeGrabs = []dbgen.GrabHistory{activeGrab("g1", "m1")}
+	if items, _ := svc.GetQueue(context.Background()); items[0].Health != nil {
+		t.Fatalf("health should be forgotten for a grab that left the queue, got %+v", items[0].Health)
+	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	"github.com/beacon-stack/prism/internal/core/quality"
+	"github.com/beacon-stack/prism/internal/core/queue"
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -100,6 +101,10 @@ type grabReleaseBody struct {
 	DownloadURL string          `json:"download_url"`
 	Size        int64           `json:"size"`
 	Quality     json.RawMessage `json:"quality,omitempty"`
+	// ReplaceGrabID swaps releases: the movie's active download with this
+	// grab ID is removed, with its partial data, once the new release has
+	// been accepted by the download client.
+	ReplaceGrabID string `json:"replace_grab_id,omitempty" doc:"Grab ID of this movie's active download to remove in favour of this release"`
 }
 
 type grabOutput struct {
@@ -206,7 +211,8 @@ func indexerResultToBody(r indexer.SearchResult) *releaseBody {
 // blocklistSvc may be nil; in that case blocklist checking is skipped.
 // qualitySvc may be nil; in that case score breakdowns are omitted from responses.
 // autoSearchSvc may be nil; in that case auto-search endpoints are not registered.
-func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *movie.Service, downloaderSvc *downloader.Service, blocklistSvc *blocklist.Service, qualitySvc *quality.Service, autoSearchSvc *autosearch.Service, logger *slog.Logger) {
+// queueSvc may be nil; in that case a grab cannot replace an active download.
+func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *movie.Service, downloaderSvc *downloader.Service, blocklistSvc *blocklist.Service, qualitySvc *quality.Service, autoSearchSvc *autosearch.Service, queueSvc *queue.Service, logger *slog.Logger) {
 	// Seed counts are checked through Haul, when there is one.
 	var seedSvc *seedcheck.Service
 	if downloaderSvc != nil {
@@ -292,8 +298,11 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 		// orphan download in the client with no Prism record. Returning 409
 		// here gives the user a clear error and keeps the download client in
 		// a known state.
+		var replacing *dbgen.GrabHistory
 		if existing, ageErr := indexerSvc.ActiveGrabForMovie(ctx, input.MovieID); ageErr != nil {
 			logger.Warn("grab: active-grab precheck failed", "movie_id", input.MovieID, "error", ageErr)
+		} else if existing != nil && queueSvc != nil && input.Body.ReplaceGrabID == existing.ID {
+			replacing = existing
 		} else if existing != nil {
 			return nil, huma.NewError(http.StatusConflict,
 				"already downloading another release for this movie ("+existing.ReleaseTitle+
@@ -322,6 +331,25 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 			}
 			dcID = id
 			itemID = item
+		}
+
+		// A swap removes the old download only now, when the new one is
+		// safely in the download client. If the old one won't go, the
+		// new one is taken back out so the movie isn't downloading twice.
+		if replacing != nil {
+			if rmErr := queueSvc.RemoveFromQueue(ctx, replacing.ID, true); rmErr != nil {
+				logger.Warn("grab: could not remove the download being replaced",
+					"movie_id", input.MovieID, "grab_id", replacing.ID, "error", rmErr)
+				if dcID != "" && itemID != "" {
+					if c, cErr := downloaderSvc.ClientFor(ctx, dcID); cErr == nil {
+						_ = c.Remove(ctx, itemID, true)
+					}
+				}
+				return nil, huma.NewError(http.StatusBadGateway,
+					"could not remove the current download ("+replacing.ReleaseTitle+"), so nothing was changed: "+rmErr.Error())
+			}
+			logger.Info("grab: replaced a download",
+				"movie_id", input.MovieID, "removed", replacing.ReleaseTitle, "grabbed", input.Body.Title)
 		}
 
 		// Compute score breakdown against the movie's quality profile.
