@@ -7,6 +7,7 @@ import {
   ArrowDown,
   Download,
   Wifi,
+  BadgeCheck,
   TriangleAlert,
   History,
 } from "lucide-react";
@@ -44,6 +45,16 @@ function seedHealth(seeds: number | undefined): { color: string; label: string }
   if (s <= 10) return { color: "var(--color-text-secondary)", label: "OK" };
   if (s <= 50) return { color: "var(--color-success)", label: "Good" };
   return { color: "var(--color-success)", label: "Great" };
+}
+
+// seedsTitle is the hover text for a row's seed count: whether trackers
+// confirmed it just now or it is only what the indexer listed.
+function seedsTitle(release: Release, healthLabel: string): string {
+  const counts = `${release.seeds ?? 0} seeders / ${release.peers ?? 0} peers`;
+  if (release.seeds_verified) {
+    return `${counts}, checked with trackers just now (the indexer listed ${release.advertised_seeds ?? 0}). ${healthLabel}`;
+  }
+  return `${counts}, as listed by the indexer (not checked). ${healthLabel}`;
 }
 
 // closeOnGrab returns the user's preference for whether the modal should
@@ -289,11 +300,20 @@ function ReleaseRow({ release, grabbed, grabError, onGrab, isPending }: ReleaseR
           color: health.color,
           whiteSpace: "nowrap",
         }}
-        title={`${release.seeds ?? 0} seeders / ${release.peers ?? 0} peers — ${health.label}`}
+        title={seedsTitle(release, health.label)}
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-          <Wifi size={12} strokeWidth={1.5} />
+          {release.seeds_verified ? (
+            <BadgeCheck size={13} strokeWidth={1.75} aria-label="Checked with trackers" />
+          ) : (
+            <Wifi size={12} strokeWidth={1.5} />
+          )}
           {release.seeds ?? 0}
+          {release.seeds_verified && release.advertised_seeds !== release.seeds && (
+            <span style={{ fontWeight: 400, color: "var(--color-text-muted)", textDecoration: "line-through" }}>
+              {release.advertised_seeds ?? 0}
+            </span>
+          )}
         </span>
       </td>
 
@@ -688,6 +708,13 @@ export function ManualSearchModal({ movieId, movieTitle, onClose }: ManualSearch
           <div style={{ margin: "12px 20px 0", fontSize: 12, color: "var(--color-text-muted)", display: "flex", alignItems: "center", gap: 8 }}>
             <Loader2 size={13} style={{ color: "var(--color-accent)", animation: "spin 1s linear infinite", flexShrink: 0 }} />
             Still waiting on {waitingOn.map((o) => o.indexer_name).join(", ")}
+          </div>
+        )}
+
+        {!nothingYet && !error && streaming && data?.checking_seeds && (
+          <div role="status" style={{ margin: "12px 20px 0", fontSize: 12, color: "var(--color-text-muted)", display: "flex", alignItems: "center", gap: 8 }}>
+            <Loader2 size={13} style={{ color: "var(--color-accent)", animation: "spin 1s linear infinite", flexShrink: 0 }} />
+            Checking seed counts with trackers…
           </div>
         )}
 

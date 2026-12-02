@@ -45,6 +45,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/seedenforcer"
 	"github.com/beacon-stack/prism/internal/core/stats"
 	"github.com/beacon-stack/prism/internal/core/tag"
@@ -396,6 +397,7 @@ func run() error {
 			indexerSvc, movieSvc, downloaderSvc,
 			blocklistSvc, qualitySvc, cfSvc, tagSvc, bus, logger,
 		)
+		autoSvc.SetSeedChecker(seedcheck.NewService(downloaderSvc))
 	}
 
 	// Trakt client (optional — only created if a client ID is configured)

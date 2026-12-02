@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	"github.com/beacon-stack/prism/internal/core/quality"
+	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/titlematch"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -41,6 +43,28 @@ type releaseStreamBody struct {
 	Releases []*releaseBody       `json:"releases"`
 	Indexers []indexerOutcomeBody `json:"indexers"`
 	Done     bool                 `json:"done"`
+	// CheckingSeeds is true on the one line sent after every indexer has
+	// answered and before the seed counts come back from the trackers.
+	CheckingSeeds bool `json:"checking_seeds,omitempty"`
+}
+
+// maxInteractiveSeedChecks is how many of the best-ranked releases get
+// their seed counts checked for a search someone is watching.
+const maxInteractiveSeedChecks = 50
+
+// verifySeeds swaps advertised seed counts for what trackers report, for
+// the best-ranked releases that are for this movie. It changes nothing
+// when there is no Haul to ask or the check fails.
+func (rs *releaseSearch) verifySeeds(ctx context.Context, seedSvc *seedcheck.Service, indexerSvc *indexer.Service, results []indexer.SearchResult, logger *slog.Logger) {
+	if seedSvc == nil {
+		return
+	}
+	_, _, err := seedSvc.VerifyResults(ctx, indexerSvc, results, maxInteractiveSeedChecks, func(r indexer.SearchResult) bool {
+		return titlematch.Matches(r.Title, rs.movie.Title, rs.movie.Year)
+	})
+	if err != nil && !errors.Is(err, seedcheck.ErrUnavailable) && logger != nil {
+		logger.Warn("search: seed check failed, showing the indexers' counts", "movie_id", rs.movie.ID, "error", err)
+	}
 }
 
 // releaseSearch holds what a movie search needs besides the indexers'
@@ -119,7 +143,7 @@ func (rs *releaseSearch) streamBody(snap indexer.Snapshot) releaseStreamBody {
 
 // streamReleases runs the search and writes one JSON line each time an
 // indexer answers, holding everything found so far; the last has done=true.
-func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseSearch) {
+func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseSearch, seedSvc *seedcheck.Service, logger *slog.Logger) {
 	ctx := hctx.Context()
 	hctx.SetHeader("Content-Type", "application/x-ndjson")
 	hctx.SetHeader("Cache-Control", "no-store")
@@ -170,6 +194,18 @@ func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseS
 				return
 			}
 		case snap := <-done:
+			if seedSvc != nil && len(snap.Results) > 0 && ctx.Err() == nil {
+				// Show everything found while the trackers are asked.
+				checking := rs.streamBody(snap)
+				checking.Done, checking.CheckingSeeds = false, true
+				if err := enc.Encode(checking); err != nil {
+					return
+				}
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				rs.verifySeeds(ctx, seedSvc, indexerSvc, snap.Results, logger)
+			}
 			_ = send(snap)
 			return
 		}
@@ -177,7 +213,7 @@ func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseS
 }
 
 // registerReleaseStream adds GET /api/v1/movies/{id}/releases/stream.
-func registerReleaseStream(api huma.API, indexerSvc *indexer.Service, movieSvc *movie.Service, qualitySvc *quality.Service) {
+func registerReleaseStream(api huma.API, indexerSvc *indexer.Service, movieSvc *movie.Service, qualitySvc *quality.Service, seedSvc *seedcheck.Service, logger *slog.Logger) {
 	huma.Register(api, huma.Operation{
 		OperationID: "stream-movie-releases",
 		Method:      http.MethodGet,
@@ -191,7 +227,7 @@ func registerReleaseStream(api huma.API, indexerSvc *indexer.Service, movieSvc *
 			return nil, err
 		}
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
-			streamReleases(hctx, indexerSvc, rs)
+			streamReleases(hctx, indexerSvc, rs, seedSvc, logger)
 		}}, nil
 	})
 }

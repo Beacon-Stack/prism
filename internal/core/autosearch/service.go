@@ -24,6 +24,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	"github.com/beacon-stack/prism/internal/core/quality"
+	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/tag"
 	"github.com/beacon-stack/prism/internal/core/titlematch"
 	"github.com/beacon-stack/prism/internal/events"
@@ -86,6 +87,40 @@ type Service struct {
 	tagSvc        *tag.Service
 	bus           *events.Bus
 	logger        *slog.Logger
+	// seedSvc, when set, replaces advertised seed counts with what
+	// trackers report before a release is picked.
+	seedSvc *seedcheck.Service
+}
+
+// SetSeedChecker makes auto-search check seed counts with trackers
+// before picking a release. Without one it trusts the indexers.
+func (s *Service) SetSeedChecker(svc *seedcheck.Service) { s.seedSvc = svc }
+
+// maxSeedChecks is how many of the best-ranked releases have their seed
+// counts checked. The pick is almost always among them, and the check
+// costs a round of tracker requests.
+const maxSeedChecks = 40
+
+// verifySeeds swaps the advertised seed counts of the top-ranked
+// releases for what trackers report, so a release whose seeders have
+// gone is flagged and skipped, and ties go to the one that really has
+// more. A failed or unavailable check changes nothing.
+func (s *Service) verifySeeds(ctx context.Context, movieID string, results []indexer.SearchResult) {
+	if s.seedSvc == nil {
+		return
+	}
+	asked, answered, err := s.seedSvc.VerifyResults(ctx, s.indexerSvc, results, maxSeedChecks, nil)
+	if err != nil {
+		if !errors.Is(err, seedcheck.ErrUnavailable) {
+			s.logger.Warn("auto-search: seed check failed, using the indexers' counts", "movie_id", movieID, "error", err)
+		}
+		return
+	}
+	if asked == 0 {
+		return
+	}
+	s.logger.Info("auto-search: checked seed counts with trackers",
+		"movie_id", movieID, "asked", asked, "answered", answered)
 }
 
 // NewService creates a new auto-search Service.
@@ -189,6 +224,9 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 			return results[i].Seeds > results[j].Seeds
 		})
 	}
+
+	// 3c. Check the best-ranked releases' seed counts with trackers.
+	s.verifySeeds(ctx, movieID, results)
 
 	// 4. Load quality profile.
 	prof, err := s.qualitySvc.Get(ctx, mov.QualityProfileID)

@@ -134,6 +134,9 @@ export interface ReleaseSearchResponse {
   indexers?: IndexerSearchOutcome[];
   // False on the partial results sent while indexers are still answering.
   done?: boolean;
+  // True once every indexer has answered, while the best-ranked releases'
+  // seed counts are being checked with trackers.
+  checking_seeds?: boolean;
 }
 
 export interface Release {
@@ -151,6 +154,11 @@ export interface Release {
   size: number;
   seeds?: number;
   peers?: number;
+  // True when seeds and peers are what trackers reported just now; the
+  // indexer's own figure is then in advertised_seeds.
+  seeds_verified?: boolean;
+  advertised_seeds?: number;
+  info_hash?: string;
   age_days?: number;
   quality: Quality;
   quality_score: number;
