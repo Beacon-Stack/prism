@@ -106,6 +106,15 @@ func TestCheckCapsTargets(t *testing.T) {
 	}
 }
 
+func TestCheckable(t *testing.T) {
+	if !(Candidate{InfoHash: hashA}).Checkable() || !(Candidate{DownloadURL: "magnet:?xt=urn:btih:" + hashA}).Checkable() {
+		t.Fatal("a candidate with an info hash or a magnet link is checkable")
+	}
+	if (Candidate{DownloadURL: "http://pulse/dl/1"}).Checkable() {
+		t.Fatal("a candidate behind a plain URL is not checkable")
+	}
+}
+
 func TestNormalizeHash(t *testing.T) {
 	cases := map[string]string{
 		hashA: hashA,

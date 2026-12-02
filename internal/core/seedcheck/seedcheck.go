@@ -37,6 +37,23 @@ type Candidate struct {
 	DownloadURL string
 }
 
+// target returns the candidate's info hash (40-character lowercase hex,
+// "" when it has none) and the trackers its magnet link names.
+func (c Candidate) target() (hash string, trackers []string) {
+	hash, trackers = parseMagnet(c.DownloadURL)
+	if h := normalizeHash(c.InfoHash); h != "" {
+		hash = h
+	}
+	return hash, trackers
+}
+
+// Checkable reports whether the candidate's info hash is known, which is
+// what a check needs.
+func (c Candidate) Checkable() bool {
+	hash, _ := c.target()
+	return hash != ""
+}
+
 // Verdict is what trackers said about one release.
 type Verdict struct {
 	Seeders   int
@@ -86,10 +103,7 @@ func (s *Service) Check(ctx context.Context, candidates []Candidate) (map[string
 	guidsByHash := make(map[string][]string)
 	var targets []haul.SwarmTarget
 	for _, c := range candidates {
-		hash, trackers := parseMagnet(c.DownloadURL)
-		if h := normalizeHash(c.InfoHash); h != "" {
-			hash = h
-		}
+		hash, trackers := c.target()
 		if hash == "" {
 			continue
 		}
