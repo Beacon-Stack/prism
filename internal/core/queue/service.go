@@ -46,7 +46,18 @@ type Service struct {
 	logger     *slog.Logger
 	health     healthBook
 	now        func() time.Time
+	seeds      SeedRecorder
 }
+
+// SeedRecorder is told the seed count trackers report for a download,
+// to compare with what its indexer listed.
+type SeedRecorder interface {
+	RecordObservedSeeds(ctx context.Context, indexerID, releaseGUID string, seeds int)
+}
+
+// SetSeedRecorder makes the queue poll report each download's
+// tracker-reported seed count to r.
+func (s *Service) SetSeedRecorder(r SeedRecorder) { s.seeds = r }
 
 // NewService creates a new queue Service.
 func NewService(q dbgen.Querier, downloader DownloaderClient, bus *events.Bus, logger *slog.Logger) *Service {
@@ -267,6 +278,9 @@ func (s *Service) measure(ctx context.Context, client plugin.DownloadClient, g d
 	if err != nil {
 		s.logger.Debug("queue: could not measure download", "grab_id", g.ID, "error", err)
 		return
+	}
+	if s.seeds != nil && t.TrackerKnown && g.IndexerID != nil {
+		s.seeds.RecordObservedSeeds(ctx, *g.IndexerID, g.ReleaseGuid, t.TrackerSeeders)
 	}
 	now := s.now()
 	grabbedAt, _ := time.Parse(time.RFC3339, g.GrabbedAt)

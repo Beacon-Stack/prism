@@ -68,6 +68,10 @@ func dedupeByInfoHash(in []SearchResult) []SearchResult {
 			in[g.keepIdx].Seeds = medianInt(g.seeds)
 			in[g.keepIdx].Peers = medianInt(g.peers)
 			in[g.keepIdx].OtherSources = g.sources
+			// A median across indexers is no longer one indexer's
+			// estimate.
+			in[g.keepIdx].SeedsEstimated = false
+			in[g.keepIdx].AdvertisedSeeds = 0
 		}
 	}
 

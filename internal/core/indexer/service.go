@@ -76,6 +76,10 @@ type SearchResult struct {
 	// figure, which is then kept in AdvertisedSeeds.
 	SeedsVerified   bool
 	AdvertisedSeeds int
+	// SeedsEstimated is true when Seeds is the indexer's figure scaled
+	// down by its record of inflating seed counts (see SeedAccuracy);
+	// the listed figure is then in AdvertisedSeeds.
+	SeedsEstimated bool
 }
 
 // maxConcurrentIndexerSearches bounds in-flight indexer HTTP searches across
@@ -390,6 +394,7 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 	for _, r := range rows {
 		minByIndexer[r.ID] = int(r.MinSeeders)
 	}
+	applySeedDiscount(allResults, s.SeedAccuracy(ctx))
 	applyMinSeedersFilter(allResults, minByIndexer)
 
 	sort.Slice(allResults, func(i, j int) bool {

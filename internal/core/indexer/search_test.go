@@ -23,6 +23,11 @@ type searchQuerier struct {
 	settings *settingsStore
 }
 
+// No indexer in these tests has a seed-accuracy record.
+func (q searchQuerier) ListIndexerSeedAccuracy(context.Context, string) ([]dbgen.ListIndexerSeedAccuracyRow, error) {
+	return nil, nil
+}
+
 // settingsStore is a settings table shared by services in a test (as one
 // database outlives a restart).
 type settingsStore struct {

@@ -197,6 +197,7 @@ func (s *Service) search(ctx context.Context, query plugin.SearchQuery, allowedI
 	for _, r := range rows {
 		minByIndexer[r.ID] = int(r.MinSeeders)
 	}
+	accuracy := s.SeedAccuracy(ctx)
 
 	var (
 		mu       sync.Mutex
@@ -215,7 +216,7 @@ func (s *Service) search(ctx context.Context, query plugin.SearchQuery, allowedI
 			r.FilterReasons = append([]string(nil), r.FilterReasons...)
 			results[i] = r
 		}
-		return Snapshot{Results: finish(results, minByIndexer), Outcomes: append([]Outcome(nil), outcomes...), Done: done}
+		return Snapshot{Results: finish(results, minByIndexer, accuracy), Outcomes: append([]Outcome(nil), outcomes...), Done: done}
 	}
 
 	// First update before anyone answers: which indexers are searching.
@@ -329,7 +330,11 @@ func newSearchResult(r plugin.Release, indexerID, indexerName string) SearchResu
 }
 
 // finish tags, ranks and merges a result set, the same for every search.
-func finish(results []SearchResult, minByIndexer map[string]int) []SearchResult {
+func finish(results []SearchResult, minByIndexer map[string]int, accuracy map[string]SeedAccuracy) []SearchResult {
+	// Scale down seed counts from indexers known to inflate them, before
+	// anything that reads seeds.
+	applySeedDiscount(results, accuracy)
+
 	// Tag low-seed releases per the per-indexer min_seeders threshold.
 	// Tagging (not dropping) preserves user agency — see filter.go. MUST
 	// run before dedup so the merged "winning" row inherits any

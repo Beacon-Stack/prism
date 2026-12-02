@@ -54,6 +54,9 @@ function seedsTitle(release: Release, healthLabel: string): string {
   if (release.seeds_verified) {
     return `${counts}, checked with trackers just now (the indexer listed ${release.advertised_seeds ?? 0}). ${healthLabel}`;
   }
+  if (release.seeds_estimated) {
+    return `About ${release.seeds ?? 0} seeders: the indexer listed ${release.advertised_seeds ?? 0}, and its counts have run high against trackers. Not checked. ${healthLabel}`;
+  }
   return `${counts}, as listed by the indexer (not checked). ${healthLabel}`;
 }
 
@@ -308,8 +311,9 @@ function ReleaseRow({ release, grabbed, grabError, onGrab, isPending }: ReleaseR
           ) : (
             <Wifi size={12} strokeWidth={1.5} />
           )}
+          {release.seeds_estimated ? "~" : ""}
           {release.seeds ?? 0}
-          {release.seeds_verified && release.advertised_seeds !== release.seeds && (
+          {(release.seeds_verified || release.seeds_estimated) && release.advertised_seeds !== release.seeds && (
             <span style={{ fontWeight: 400, color: "var(--color-text-muted)", textDecoration: "line-through" }}>
               {release.advertised_seeds ?? 0}
             </span>
@@ -519,6 +523,11 @@ export function ManualSearchModal({ movieId, movieTitle, onClose, replaceGrabId 
         protocol: release.protocol,
         download_url: release.download_url,
         size: release.size,
+        unchecked_seeds: release.seeds_verified
+          ? undefined
+          : release.seeds_estimated
+            ? release.advertised_seeds
+            : release.seeds,
         replace_grab_id: replaceGrabId,
       };
       setPendingGuids((prev) => new Set([...prev, release.guid]));
