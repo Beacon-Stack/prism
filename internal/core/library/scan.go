@@ -100,6 +100,7 @@ func (s *Service) Scan(ctx context.Context, libraryID string) (ScanResult, error
 			if err := s.q.UpdateMovieFilePath(ctx, dbgen.UpdateMovieFilePathParams{Path: moved, ID: f.ID}); err != nil {
 				return res, fmt.Errorf("correcting path of %q: %w", f.Path, err)
 			}
+			s.subs.Moved(f.Path, moved)
 			_, _ = s.q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{Path: &moved, UpdatedAt: now, ID: f.MovieID})
 			_ = s.q.DeleteLibraryFileCandidate(ctx, dbgen.DeleteLibraryFileCandidateParams{LibraryID: libraryID, FilePath: moved})
 			taken[moved] = true
@@ -249,6 +250,7 @@ func (s *Service) moveFilePaths(ctx context.Context, libraryID, oldRoot, newRoot
 		if err := s.q.UpdateMovieFilePath(ctx, dbgen.UpdateMovieFilePathParams{Path: moved, ID: f.ID}); err != nil {
 			return err
 		}
+		s.subs.Moved(f.Path, moved)
 		_, _ = s.q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{Path: &moved, UpdatedAt: now, ID: f.MovieID})
 	}
 	return nil

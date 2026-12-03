@@ -48,6 +48,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/seedenforcer"
 	"github.com/beacon-stack/prism/internal/core/stats"
+	"github.com/beacon-stack/prism/internal/core/subtitles"
 	"github.com/beacon-stack/prism/internal/core/tag"
 	"github.com/beacon-stack/prism/internal/core/watchsync"
 	"github.com/beacon-stack/prism/internal/db"
@@ -437,6 +438,25 @@ func run() error {
 	}
 	if cfgrrIntegration != nil {
 		defer cfgrrIntegration.Close()
+	}
+
+	// Subtitles: Morse, when the Pulse this app is connected to has one.
+	if cfgrrIntegration != nil && cfgrrIntegration.Client != nil {
+		subs := subtitles.New("prism", func(ctx context.Context) (subtitles.Endpoint, bool, error) {
+			found, err := cfgrrIntegration.Client.DiscoverByCapability(ctx, subtitles.Capability)
+			if err != nil {
+				return subtitles.Endpoint{}, false, err
+			}
+			for _, svc := range found {
+				if svc.Status == "online" && svc.APIURL != "" {
+					return subtitles.Endpoint{URL: svc.APIURL, APIKey: svc.APIKey}, true, nil
+				}
+			}
+			return subtitles.Endpoint{}, false, nil
+		}, nil, logger)
+		importerSvc.SetSubtitles(subs)
+		movieSvc.SetSubtitles(subs)
+		librarySvc.SetSubtitles(subs)
 	}
 
 	// Notifications
