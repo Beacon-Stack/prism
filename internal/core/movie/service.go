@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/beacon-stack/prism/internal/core/dbutil"
+	"github.com/beacon-stack/prism/internal/core/subtitles"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
 )
@@ -113,7 +114,12 @@ type Service struct {
 	bus        *events.Bus
 	logger     *slog.Logger
 	renameFile func(oldPath, newPath string) error // injectable for tests; defaults to os.Rename
+	subs       *subtitles.Client                   // nil-able; tells Morse about renamed and deleted files
 }
+
+// SetSubtitles makes the service tell the subtitle service when a file
+// is renamed or deleted.
+func (s *Service) SetSubtitles(c *subtitles.Client) { s.subs = c }
 
 // NewService creates a new Service backed by the given querier, metadata
 // provider, event bus, and logger. meta may be nil when TMDB is not configured;

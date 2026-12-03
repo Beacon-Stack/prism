@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/beacon-stack/prism/internal/core/dbutil"
+	"github.com/beacon-stack/prism/internal/core/subtitles"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
 	"github.com/beacon-stack/prism/internal/metadata/tmdb"
@@ -72,10 +73,15 @@ type FileAttacher func(ctx context.Context, movieID, filePath string, sizeBytes 
 type Service struct {
 	q      dbgen.Querier
 	bus    *events.Bus
-	meta   tmdbSearcher  // nil when TMDB is not configured
-	attach FileAttacher  // nil: scans don't pick up new files
-	forget FileForgetter // nil: scans keep the records of files that are gone
+	meta   tmdbSearcher      // nil when TMDB is not configured
+	attach FileAttacher      // nil: scans don't pick up new files
+	forget FileForgetter     // nil: scans keep the records of files that are gone
+	subs   *subtitles.Client // nil-able; tells Morse when a file turns up at a new path
 }
+
+// SetSubtitles makes the service tell the subtitle service when a
+// movie's file is found at a new path.
+func (s *Service) SetSubtitles(c *subtitles.Client) { s.subs = c }
 
 // SetFileAttacher lets scans link files they find to movies already in
 // the library.

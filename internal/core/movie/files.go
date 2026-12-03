@@ -136,9 +136,14 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 	}
 
 	if s.sqlDB != nil {
-		return db.RunInTx(ctx, s.sqlDB, do)
+		err = db.RunInTx(ctx, s.sqlDB, do)
+	} else {
+		err = do(s.q)
 	}
-	return do(s.q)
+	if err == nil {
+		s.subs.Removed(fileID, deleteFromDisk)
+	}
+	return err
 }
 
 // AttachFile links a file on disk to an existing movie record. It sets
@@ -306,6 +311,7 @@ func (s *Service) RenameFiles(ctx context.Context, movieID string, settings Rena
 			errs = append(errs, dbErr.Error())
 			continue
 		}
+		s.subs.Moved(item.OldPath, item.NewPath)
 
 		// Keep movies.path in sync if this file's old path matches it.
 		if movie.Path != nil && *movie.Path == item.OldPath {

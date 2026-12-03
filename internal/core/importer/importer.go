@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/pathutil"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/renamer"
+	"github.com/beacon-stack/prism/internal/core/subtitles"
 	"github.com/beacon-stack/prism/internal/db"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
@@ -50,6 +52,36 @@ type Service struct {
 	mm       *mediamanagement.Service
 	dh       *downloadhandling.Service
 	mediaSvc *mediainfo.Service // nil = no scanning
+	subs     *subtitles.Client  // nil-able; tells Morse about imported files
+}
+
+// SetSubtitles makes the importer ask the subtitle service to keep each
+// file it imports subtitled.
+func (s *Service) SetSubtitles(c *subtitles.Client) { s.subs = c }
+
+// requestSubtitles asks the subtitle service to keep a just-imported
+// file subtitled. The release name comes from the grab when there is
+// one, otherwise from the source file's name: it is what subtitles are
+// matched on.
+func (s *Service) requestSubtitles(mov dbgen.Movie, grab dbgen.GrabHistory, fileID, destPath, srcPath string) {
+	if s.subs == nil {
+		return
+	}
+	v := subtitles.Video{
+		FileID: fileID, Path: destPath,
+		Title: mov.Title, Year: int(mov.Year),
+		ReleaseName: grab.ReleaseTitle,
+	}
+	if v.ReleaseName == "" {
+		v.ReleaseName = strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
+	}
+	if mov.TmdbID > 0 {
+		v.TMDBID = strconv.FormatInt(mov.TmdbID, 10)
+	}
+	if mov.ImdbID != nil {
+		v.IMDBID = *mov.ImdbID
+	}
+	s.subs.Imported(v)
 }
 
 // NewService creates a new Service.
@@ -286,6 +318,8 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 			return err
 		}
 	}
+
+	s.requestSubtitles(mov, grab, fileID, destPath, srcPath)
 
 	// Trigger mediainfo scan (fire-and-forget)
 	if s.mediaSvc != nil && s.mediaSvc.Available() {
