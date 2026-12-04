@@ -11,7 +11,8 @@ import (
 //
 //	if wp, ok := server.(WatchProvider); ok { ... }
 type WatchProvider interface {
-	// WatchHistory returns watch events since the given timestamp.
+	// WatchHistory returns watch events since the given timestamp; a zero
+	// time means the whole history.
 	// Each event represents one completed playback (>= 90% watched).
 	WatchHistory(ctx context.Context, since time.Time) ([]WatchEvent, error)
 }
