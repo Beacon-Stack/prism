@@ -266,3 +266,40 @@ func TestSearchPaginated(t *testing.T) {
 		t.Errorf("parsed %+v", pr)
 	}
 }
+
+func TestSearchPeople_GroupNameFallsBackToSurname(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		queries = append(queries, q)
+		if q == "Coen" {
+			_, _ = w.Write([]byte(`{"results":[{"id":1223,"name":"Joel Coen"},{"id":1224,"name":"Ethan Coen"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+	c := newTestClient(srv.URL)
+
+	people, err := c.SearchPeople(context.Background(), "the Coen Brothers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(people) != 2 || people[0].Name != "Joel Coen" || people[1].Name != "Ethan Coen" {
+		t.Errorf("people %+v", people)
+	}
+	if len(queries) != 2 || queries[0] != "the Coen Brothers" || queries[1] != "Coen" {
+		t.Errorf("queries %q", queries)
+	}
+
+	// A query with no group word, or nothing but group words, is searched once.
+	for _, q := range []string{"zzyzx", "the brothers"} {
+		queries = nil
+		if people, err := c.SearchPeople(context.Background(), q); err != nil || len(people) != 0 {
+			t.Errorf("%q: people %+v, err %v", q, people, err)
+		}
+		if len(queries) != 1 {
+			t.Errorf("%q: queries %q", q, queries)
+		}
+	}
+}

@@ -386,8 +386,40 @@ func (c *Client) GetPersonFilmography(ctx context.Context, personID int, personT
 	return items, nil
 }
 
-// SearchPeople searches TMDB for people by name.
+// SearchPeople searches TMDB for people by name. TMDB lists people one at a
+// time, so a name for several of them ("Coen brothers") matches nobody; such
+// a query is searched again by the surname alone, which finds each of them.
 func (c *Client) SearchPeople(ctx context.Context, query string) ([]PersonSearchResult, error) {
+	results, err := c.searchPeople(ctx, query)
+	if err != nil || len(results) > 0 {
+		return results, err
+	}
+	surname := stripGroupWords(query)
+	if surname == "" || surname == strings.TrimSpace(query) {
+		return results, nil
+	}
+	return c.searchPeople(ctx, surname)
+}
+
+// groupWords are the words that turn a surname into a name for several people.
+var groupWords = map[string]bool{
+	"the": true, "brothers": true, "brother": true, "bros": true,
+	"sisters": true, "sister": true, "siblings": true, "twins": true,
+}
+
+// stripGroupWords drops the group words from a query: "the Coen brothers"
+// becomes "Coen".
+func stripGroupWords(query string) string {
+	var kept []string
+	for _, w := range strings.Fields(query) {
+		if !groupWords[strings.ToLower(strings.Trim(w, ".,"))] {
+			kept = append(kept, w)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+func (c *Client) searchPeople(ctx context.Context, query string) ([]PersonSearchResult, error) {
 	params := url.Values{}
 	params.Set("query", query)
 	var envelope struct {
