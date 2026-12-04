@@ -67,8 +67,11 @@ func (s *Service) Sync(ctx context.Context) error {
 			continue // plugin doesn't support watch history
 		}
 
-		since := s.getLastSync(ctx, cfg.ID)
-		events, err := wp.WatchHistory(ctx, since)
+		// The whole history is read every time, not only what is new since
+		// the last sync: a play of a movie added to the library afterwards
+		// is then still picked up. Plays already stored are skipped by the
+		// insert.
+		events, err := wp.WatchHistory(ctx, time.Time{})
 		if err != nil {
 			s.logger.Warn("watch history fetch failed", "id", cfg.ID, "kind", cfg.Kind, "error", err)
 			syncErrors = append(syncErrors, err)
@@ -92,38 +95,25 @@ func (s *Service) Sync(ctx context.Context) error {
 				Source:    cfg.Kind,
 			})
 			if err != nil {
-				continue // duplicate or DB error — skip silently
+				continue
 			}
 			inserted++
 		}
 
-		// Update last sync time only on success.
+		// Record when this server was last read successfully.
 		now := time.Now().UTC().Format(time.RFC3339)
 		_ = s.q.UpsertSyncState(ctx, dbgen.UpsertSyncStateParams{
 			MediaServerID: cfg.ID,
 			LastSyncAt:    now,
 		})
 
-		s.logger.Info("watch sync completed", "server", cfg.Kind, "events", len(events), "inserted", inserted)
+		s.logger.Info("watch sync completed", "server", cfg.Kind, "events", len(events), "matched", inserted)
 	}
 
 	if len(syncErrors) > 0 {
 		return fmt.Errorf("watch sync had %d error(s)", len(syncErrors))
 	}
 	return nil
-}
-
-// getLastSync returns the last sync time for a media server, or epoch if never synced.
-func (s *Service) getLastSync(ctx context.Context, mediaServerID string) time.Time {
-	ts, err := s.q.GetSyncState(ctx, mediaServerID)
-	if err != nil || ts == "" {
-		return time.Time{} // epoch — fetch all history
-	}
-	t, err := time.Parse(time.RFC3339, ts)
-	if err != nil {
-		return time.Time{}
-	}
-	return t
 }
 
 // WatchStatusForMovie returns the watch status for a single movie.

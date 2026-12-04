@@ -332,30 +332,32 @@ func extractTmdbID(v plexVideo) int {
 
 // WatchProvider implementation
 
-// plexHistoryContainer wraps the Plex watch history XML response.
+// plexHistoryContainer is the XML response from
+// /status/sessions/history/all: one Video element per completed play.
 type plexHistoryContainer struct {
-	XMLName  xml.Name          `xml:"MediaContainer"`
-	Metadata []plexHistoryItem `xml:"Metadata"`
+	XMLName xml.Name          `xml:"MediaContainer"`
+	Videos  []plexHistoryItem `xml:"Video"`
 }
 
+// plexHistoryItem is one play. It names the item by ratingKey only; the
+// history carries no TMDB id.
 type plexHistoryItem struct {
-	RatingKey string    `xml:"ratingKey,attr"`
-	Title     string    `xml:"title,attr"`
-	Type      string    `xml:"type,attr"`
-	ViewedAt  int64     `xml:"viewedAt,attr"` // Unix timestamp
-	AccountID int       `xml:"accountID,attr"`
-	GUID      string    `xml:"guid,attr"`
-	Guids     []plexGID `xml:"Guid"`
+	RatingKey string `xml:"ratingKey,attr"`
+	Title     string `xml:"title,attr"`
+	Type      string `xml:"type,attr"`
+	ViewedAt  int64  `xml:"viewedAt,attr"` // Unix timestamp
+	AccountID int    `xml:"accountID,attr"`
 }
 
-// WatchHistory returns watch events since the given timestamp.
+// WatchHistory returns the movie plays since the given time; a zero time
+// means all of them. A play of a movie that is no longer in a Plex
+// library, or has no TMDB id there, is left out.
 // Implements plugin.WatchProvider.
 func (s *Server) WatchHistory(ctx context.Context, since time.Time) ([]plugin.WatchEvent, error) {
-	// Plex history API: GET /status/sessions/history/all
-	// Sorted by viewedAt descending. Filter with viewedAt>= (Unix timestamp).
-	sinceUnix := since.Unix()
-	reqURL := fmt.Sprintf("%s/status/sessions/history/all?sort=viewedAt:desc&viewedAt%%3E=%d&includeGuids=1",
-		s.cfg.URL, sinceUnix)
+	reqURL := s.cfg.URL + "/status/sessions/history/all?sort=viewedAt:desc"
+	if !since.IsZero() {
+		reqURL += fmt.Sprintf("&viewedAt%%3E=%d", since.Unix())
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -380,21 +382,27 @@ func (s *Server) WatchHistory(ctx context.Context, since time.Time) ([]plugin.Wa
 		return nil, fmt.Errorf("plex: decoding watch history: %w", err)
 	}
 
+	var plays []plexHistoryItem
+	for _, item := range container.Videos {
+		if item.Type == "movie" && item.RatingKey != "" {
+			plays = append(plays, item)
+		}
+	}
+	if len(plays) == 0 {
+		return nil, nil
+	}
+
+	tmdbIDs, err := s.tmdbIDsByRatingKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	var events []plugin.WatchEvent
-	for _, item := range container.Metadata {
-		if item.Type != "movie" {
+	for _, item := range plays {
+		tmdbID := tmdbIDs[item.RatingKey]
+		if tmdbID == 0 {
 			continue
 		}
-
-		// Extract TMDB ID using the same logic as ListMovies.
-		tmdbID := extractTmdbID(plexVideo{
-			GUID:  item.GUID,
-			Guids: item.Guids,
-		})
-		if tmdbID == 0 {
-			continue // skip items without TMDB mapping
-		}
-
 		events = append(events, plugin.WatchEvent{
 			TMDBID:    tmdbID,
 			Title:     item.Title,
@@ -404,4 +412,26 @@ func (s *Server) WatchHistory(ctx context.Context, since time.Time) ([]plugin.Wa
 	}
 
 	return events, nil
+}
+
+// tmdbIDsByRatingKey maps every movie in the server's movie libraries
+// from its Plex ratingKey to its TMDB id.
+func (s *Server) tmdbIDsByRatingKey(ctx context.Context) (map[string]int, error) {
+	sections, err := s.ListSections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]int)
+	for _, sec := range sections {
+		movies, err := s.ListMovies(ctx, sec.Key)
+		if err != nil {
+			return nil, fmt.Errorf("plex: listing section %q: %w", sec.Title, err)
+		}
+		for _, m := range movies {
+			if m.TmdbID != 0 {
+				ids[m.RatingKey] = m.TmdbID
+			}
+		}
+	}
+	return ids, nil
 }
