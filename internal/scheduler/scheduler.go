@@ -45,10 +45,14 @@ func (s *Scheduler) Jobs() []Job {
 
 // RunNow triggers the named job immediately in a new goroutine.
 // Returns an error if no job with that name is registered.
+//
+// The job outlives the caller: ctx is usually an HTTP request's, which is
+// cancelled as soon as the response is sent, so the job gets a copy that
+// is never cancelled.
 func (s *Scheduler) RunNow(ctx context.Context, name string) error {
 	for _, j := range s.jobs {
 		if j.Name == name {
-			go j.Fn(ctx)
+			go j.Fn(context.WithoutCancel(ctx))
 			return nil
 		}
 	}
