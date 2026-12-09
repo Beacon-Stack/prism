@@ -1,0 +1,229 @@
+import { useState, type CSSProperties } from "react";
+import { Link } from "react-router-dom";
+import PageHeader from "@/components/PageHeader";
+import { useConfirm } from "@beacon-shared/ConfirmDialog";
+import { formatBytes, formatDate } from "@/lib/utils";
+import {
+  useApproveRemoval,
+  useDismissRemoval,
+  useRemovalRequests,
+  type RemovalRequest,
+  type RemovalStatus,
+} from "@/api/removal-requests";
+
+const card: CSSProperties = {
+  background: "var(--color-bg-surface)",
+  border: "1px solid var(--color-border-subtle)",
+  borderRadius: 8,
+  padding: 16,
+  marginBottom: 12,
+};
+
+const button: CSSProperties = {
+  height: 30,
+  padding: "0 12px",
+  fontSize: 13,
+  borderRadius: 6,
+  border: "1px solid var(--color-border-default)",
+  background: "var(--color-bg-elevated)",
+  color: "var(--color-text-primary)",
+  cursor: "pointer",
+};
+
+const mono: CSSProperties = {
+  fontFamily: "var(--font-mono, monospace)",
+  fontSize: 12,
+  overflowWrap: "anywhere",
+};
+
+const muted: CSSProperties = {
+  margin: "6px 0 0",
+  fontSize: 13,
+  lineHeight: 1.5,
+  color: "var(--color-text-secondary)",
+};
+
+function capitalize(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+/** Why the file was marked, as a sentence. */
+export function reasonText(r: RemovalRequest): string {
+  const who = r.requested_by ? capitalize(r.requested_by) : "Another app";
+  switch (r.reason) {
+    case "duplicate_title":
+      return `${who} found another copy of the same title.`;
+    case "duplicate_identical":
+      return `${who} found an identical copy. The two are compared in full before this one is removed.`;
+    default:
+      return `${who} marked this file for removal.`;
+  }
+}
+
+function fileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+function RequestCard({ request: r }: { request: RemovalRequest }) {
+  const confirm = useConfirm();
+  const approve = useApproveRemoval();
+  const dismiss = useDismissRemoval();
+  const busy = approve.isPending || dismiss.isPending;
+
+  async function onRemove() {
+    const ok = await confirm({
+      title: `Remove ${fileName(r.path)}?`,
+      message: r.only_file
+        ? "The file is deleted from disk and cannot be brought back. It is this movie's only file."
+        : "The file is deleted from disk and cannot be brought back.",
+      confirmLabel: "Remove file",
+    });
+    if (ok) approve.mutate(r.id);
+  }
+
+  return (
+    <section style={card} aria-label={fileName(r.path)}>
+      <p
+        style={{
+          margin: 0,
+          fontSize: 14,
+          fontWeight: 600,
+          color: "var(--color-text-primary)",
+          overflowWrap: "anywhere",
+        }}
+      >
+        {fileName(r.path)}
+      </p>
+      <p style={{ ...mono, margin: "4px 0 0", color: "var(--color-text-secondary)" }}>
+        {r.path}
+      </p>
+      <p style={muted}>
+        {formatBytes(r.size_bytes)} ·{" "}
+        {r.movie_id ? (
+          <>
+            tracked as{" "}
+            <Link to={`/movies/${r.movie_id}`} style={{ color: "var(--color-accent)" }}>
+              {r.movie_title || "a movie"}
+            </Link>
+          </>
+        ) : (
+          "not tracked by Prism"
+        )}{" "}
+        · marked {formatDate(r.created_at)}
+      </p>
+      <p style={muted}>{reasonText(r)}</p>
+      {r.note && <p style={muted}>{r.note}</p>}
+      {r.keep_path && (
+        <p style={muted}>
+          Copy that is kept: <span style={mono}>{r.keep_path}</span>
+        </p>
+      )}
+      {r.only_file && r.status === "pending" && (
+        <p style={{ ...muted, color: "var(--color-warning)" }}>
+          This is the only file of {r.movie_title || "its movie"}. Removing it
+          leaves the movie without a file, and Prism will look for it again if
+          the movie is monitored.
+        </p>
+      )}
+      {r.last_error && r.status === "pending" && (
+        <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
+          Not removed: {r.last_error}
+        </p>
+      )}
+
+      {r.status === "pending" ? (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+          <button
+            type="button"
+            style={{ ...button, color: "var(--color-danger)" }}
+            disabled={busy}
+            onClick={() => void onRemove()}
+          >
+            Remove file
+          </button>
+          <button
+            type="button"
+            style={button}
+            disabled={busy}
+            onClick={() => dismiss.mutate(r.id)}
+          >
+            Keep file
+          </button>
+        </div>
+      ) : (
+        <p style={muted}>
+          {r.status === "removed" ? "Removed" : "Kept"}
+          {r.resolved_at ? ` ${formatDate(r.resolved_at)}` : ""}
+        </p>
+      )}
+    </section>
+  );
+}
+
+const tabs: { value: RemovalStatus; label: string }[] = [
+  { value: "pending", label: "Waiting" },
+  { value: "removed", label: "Removed" },
+  { value: "dismissed", label: "Kept" },
+];
+
+const emptyText: Record<RemovalStatus, string> = {
+  pending:
+    "Nothing is waiting. When Atlas marks a file for removal, it appears here for you to decide.",
+  removed: "No file has been removed from here yet.",
+  dismissed: "No request has been turned down yet.",
+};
+
+export default function ReviewPage() {
+  const [status, setStatus] = useState<RemovalStatus>("pending");
+  const requests = useRemovalRequests(status);
+  const items = requests.data?.items ?? [];
+
+  return (
+    <div style={{ padding: 24, maxWidth: 900 }}>
+      <PageHeader
+        title="Review"
+        description="Files another app marked for removal. Nothing is removed until you say so here."
+      />
+      <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+        {tabs.map((t) => (
+          <button
+            key={t.value}
+            type="button"
+            aria-pressed={status === t.value}
+            onClick={() => setStatus(t.value)}
+            style={{
+              ...button,
+              fontWeight: status === t.value ? 600 : 400,
+              background:
+                status === t.value
+                  ? "var(--color-bg-subtle)"
+                  : button.background,
+            }}
+          >
+            {t.label}
+            {t.value === "pending" && requests.data && requests.data.pending > 0
+              ? ` (${requests.data.pending})`
+              : ""}
+          </button>
+        ))}
+      </div>
+
+      {requests.error && (
+        <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
+          {requests.error instanceof Error
+            ? requests.error.message
+            : "Could not read the list."}
+        </p>
+      )}
+      {requests.isLoading && <p style={muted}>Loading…</p>}
+      {requests.data && items.length === 0 && (
+        <div style={{ ...card, padding: 32, textAlign: "center" }}>
+          <p style={{ ...muted, margin: 0 }}>{emptyText[status]}</p>
+        </div>
+      )}
+      {items.map((r) => (
+        <RequestCard key={r.id} request={r} />
+      ))}
+    </div>
+  );
+}

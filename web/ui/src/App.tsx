@@ -31,6 +31,7 @@ import DiscoverDetailPage from "@/pages/discover/DiscoverDetailPage";
 import PersonDetailPage from "@/pages/people/PersonDetailPage";
 import HistoryPage from "@/pages/history/HistoryPage";
 import WantedPage from "@/pages/wanted/WantedPage";
+import ReviewPage from "@/pages/review/ReviewPage";
 import CalendarPage from "@/pages/calendar/CalendarPage";
 import StatsPage from "@/pages/stats/StatsPage";
 import CollectionsPage from "@/pages/collections/CollectionsPage";
@@ -76,6 +77,7 @@ export default function App() {
               <Route path="collections" element={<RouteEB><CollectionsPage /></RouteEB>} />
               <Route path="collections/:id" element={<RouteEB><CollectionDetail /></RouteEB>} />
               <Route path="library-sync" element={<RouteEB><LibrarySyncPage /></RouteEB>} />
+              <Route path="review" element={<RouteEB><ReviewPage /></RouteEB>} />
               <Route path="settings">
                 <Route path="app" element={<RouteEB><AppSettingsPage /></RouteEB>} />
                 <Route path="libraries" element={<RouteEB><LibraryList /></RouteEB>} />
