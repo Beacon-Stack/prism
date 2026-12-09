@@ -35,6 +35,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/movie"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/stats"
 	"github.com/beacon-stack/prism/internal/core/tag"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -137,6 +138,17 @@ func newIntegrationRouterFromDB(t *testing.T, q *dbgen.Queries, sqlDBs ...*sql.D
 	queueSvc := queue.NewService(q, dlSvc, bus, logger)
 	healthSvc := health.NewService(libSvc, dlSvc, idxSvc, logger)
 	blockSvc := blocklist.NewService(q)
+	removalSvc := removal.NewService(q,
+		func(ctx context.Context) ([]string, error) {
+			libs, err := libSvc.List(ctx)
+			roots := make([]string, 0, len(libs))
+			for _, l := range libs {
+				roots = append(roots, l.RootPath)
+			}
+			return roots, err
+		},
+		func(ctx context.Context, fileID string) error { return movieSvc.DeleteFile(ctx, fileID, false) },
+		logger)
 	statsSvc := stats.NewService(q, movieSvc)
 	mmSvc := mediamanagement.NewService(q)
 	dhSvc := downloadhandling.NewService(q)
@@ -178,6 +190,7 @@ func newIntegrationRouterFromDB(t *testing.T, q *dbgen.Queries, sqlDBs ...*sql.D
 		IndexerService:           idxSvc,
 		DownloaderService:        dlSvc,
 		BlocklistService:         blockSvc,
+		RemovalService:           removalSvc,
 		QueueService:             queueSvc,
 		Scheduler:                sched,
 		NotifyStore:              notifyStore,

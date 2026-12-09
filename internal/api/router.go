@@ -43,6 +43,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/stats"
 	"github.com/beacon-stack/prism/internal/core/tag"
@@ -77,6 +78,7 @@ type RouterConfig struct {
 	IndexerService           *indexer.Service
 	DownloaderService        *downloader.Service
 	BlocklistService         *blocklist.Service
+	RemovalService           *removal.Service
 	QueueService             *queue.Service
 	Scheduler                *scheduler.Scheduler
 	NotifyStore              *notify.Store
@@ -230,6 +232,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 
 	if cfg.BlocklistService != nil {
 		v1.RegisterBlocklistRoutes(humaAPI, cfg.BlocklistService)
+	}
+
+	if cfg.RemovalService != nil {
+		v1.RegisterRemovalRequestRoutes(humaAPI, cfg.RemovalService)
 	}
 
 	if cfg.DownloaderService != nil {

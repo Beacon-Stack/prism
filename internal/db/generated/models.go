@@ -294,6 +294,21 @@ type RemotePathMapping struct {
 	LocalPath  string `json:"localPath"`
 }
 
+type RemovalRequest struct {
+	ID           string  `json:"id"`
+	Path         string  `json:"path"`
+	SizeBytes    int64   `json:"sizeBytes"`
+	ModifiedAtNs int64   `json:"modifiedAtNs"`
+	Reason       string  `json:"reason"`
+	Note         string  `json:"note"`
+	KeepPath     string  `json:"keepPath"`
+	RequestedBy  string  `json:"requestedBy"`
+	Status       string  `json:"status"`
+	LastError    string  `json:"lastError"`
+	CreatedAt    string  `json:"createdAt"`
+	ResolvedAt   *string `json:"resolvedAt"`
+}
+
 type Setting struct {
 	Key       string `json:"key"`
 	Value     string `json:"value"`

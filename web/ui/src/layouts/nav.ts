@@ -31,6 +31,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import type { NavItem } from "@beacon-shared/Shell";
+import ReviewIcon from "@/components/ReviewIcon";
 
 // Shared with Pilot/Prism: the same items in the same order, so the two
 // apps feel alike; each app's own item goes last.
@@ -44,6 +45,9 @@ export const mainNav: NavItem[] = [
   { to: "/queue", icon: Download, label: "Queue" },
   { to: "/history", icon: History, label: "History" },
   { to: "/library-sync", icon: RefreshCw, label: "Library Sync" },
+  // Files another app (Atlas) marked for removal. Its icon shows a dot
+  // while any wait for a decision.
+  { to: "/review", icon: ReviewIcon, label: "Review" },
 ];
 
 // Shared with Pilot/Prism: the same items in the same order; each app's

@@ -24,6 +24,10 @@ const handlers = [
     })
   ),
   http.get("/api/v1/tasks", () => HttpResponse.json([])),
+  // The sidebar's Review icon asks how many files wait.
+  http.get("/api/v1/removal-requests", () =>
+    HttpResponse.json({ items: [], pending: 0 }),
+  ),
   http.get("/api/v1/system/logs", () => HttpResponse.json([])),
 
   // Movies

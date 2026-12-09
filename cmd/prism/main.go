@@ -45,6 +45,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/seedenforcer"
 	"github.com/beacon-stack/prism/internal/core/stats"
@@ -326,6 +327,22 @@ func run() error {
 		return movieSvc.DeleteFile(ctx, fileID, false)
 	})
 	blocklistSvc := blocklist.NewService(queries)
+	// Files another app (Atlas) marks for removal wait here for a person.
+	// Only files inside a library folder are ever accepted or removed.
+	removalSvc := removal.NewService(queries,
+		func(ctx context.Context) ([]string, error) {
+			libs, err := librarySvc.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			roots := make([]string, 0, len(libs))
+			for _, l := range libs {
+				roots = append(roots, l.RootPath)
+			}
+			return roots, nil
+		},
+		func(ctx context.Context, fileID string) error { return movieSvc.DeleteFile(ctx, fileID, false) },
+		logger)
 	indexerRL := ratelimit.New()
 	indexerSvc := indexer.NewService(queries, registry.Default, bus, indexerRL)
 	// Remember which indexers keep missing across restarts, so the first
@@ -517,6 +534,7 @@ func run() error {
 		IndexerService:           indexerSvc,
 		DownloaderService:        downloaderSvc,
 		BlocklistService:         blocklistSvc,
+		RemovalService:           removalSvc,
 		QueueService:             queueSvc,
 		Scheduler:                sched,
 		HealthService:            healthSvc,
