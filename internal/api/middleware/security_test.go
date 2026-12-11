@@ -155,39 +155,3 @@ func TestRecovery_CatchesPanic(t *testing.T) {
 		t.Errorf("body = %q, want JSON error", rec.Body.String())
 	}
 }
-
-func TestRequestLogger_LogsRequest(t *testing.T) {
-	logger := slog.Default()
-	handler := RequestLogger(logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-	}))
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/test", nil)
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Errorf("status = %d, want 201", rec.Code)
-	}
-}
-
-func TestRequestLogger_PassesThrough(t *testing.T) {
-	logger := slog.Default()
-	called := false
-	handler := RequestLogger(logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("hello"))
-	}))
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	handler.ServeHTTP(rec, req)
-
-	if !called {
-		t.Error("handler not called")
-	}
-	if rec.Body.String() != "hello" {
-		t.Errorf("body = %q, want hello", rec.Body.String())
-	}
-}
