@@ -195,6 +195,42 @@ func (q *Queries) GetIndexerConfig(ctx context.Context, id string) (IndexerConfi
 	return i, err
 }
 
+const getLatestGrabByClientItemID = `-- name: GetLatestGrabByClientItemID :one
+SELECT id, movie_id, indexer_id, release_guid, release_title, release_source, release_resolution, release_codec, release_hdr, protocol, size, download_client_id, client_item_id, grabbed_at, download_status, downloaded_bytes, score_breakdown, release_edition FROM grab_history
+WHERE lower(client_item_id) = lower(?1)
+ORDER BY grabbed_at DESC
+LIMIT 1
+`
+
+// The grab a download client knows by this id (for a torrent, its info
+// hash). An id can come back after a grab was removed and made again, so
+// the newest wins. Hashes are compared without regard to case.
+func (q *Queries) GetLatestGrabByClientItemID(ctx context.Context, clientItemID string) (GrabHistory, error) {
+	row := q.db.QueryRowContext(ctx, getLatestGrabByClientItemID, clientItemID)
+	var i GrabHistory
+	err := row.Scan(
+		&i.ID,
+		&i.MovieID,
+		&i.IndexerID,
+		&i.ReleaseGuid,
+		&i.ReleaseTitle,
+		&i.ReleaseSource,
+		&i.ReleaseResolution,
+		&i.ReleaseCodec,
+		&i.ReleaseHdr,
+		&i.Protocol,
+		&i.Size,
+		&i.DownloadClientID,
+		&i.ClientItemID,
+		&i.GrabbedAt,
+		&i.DownloadStatus,
+		&i.DownloadedBytes,
+		&i.ScoreBreakdown,
+		&i.ReleaseEdition,
+	)
+	return i, err
+}
+
 const listActiveGrabs = `-- name: ListActiveGrabs :many
 SELECT id, movie_id, indexer_id, release_guid, release_title, release_source, release_resolution, release_codec, release_hdr, protocol, size, download_client_id, client_item_id, grabbed_at, download_status, downloaded_bytes, score_breakdown, release_edition FROM grab_history
 WHERE client_item_id IS NOT NULL

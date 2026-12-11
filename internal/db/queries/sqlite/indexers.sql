@@ -83,3 +83,12 @@ SELECT * FROM grab_history WHERE download_status = ? AND protocol = ? ORDER BY g
 
 -- name: GetGrabByID :one
 SELECT * FROM grab_history WHERE id = ?;
+
+-- name: GetLatestGrabByClientItemID :one
+-- The grab a download client knows by this id (for a torrent, its info
+-- hash). An id can come back after a grab was removed and made again, so
+-- the newest wins. Hashes are compared without regard to case.
+SELECT * FROM grab_history
+WHERE lower(client_item_id) = lower(sqlc.arg('client_item_id'))
+ORDER BY grabbed_at DESC
+LIMIT 1;

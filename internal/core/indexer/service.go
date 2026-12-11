@@ -467,6 +467,21 @@ func (s *Service) Grab(ctx context.Context, movieID, indexerID string, r plugin.
 	return row, nil
 }
 
+// GrabByClientItemID returns the newest grab the download client knows
+// by this id: for a torrent, its info hash. sql.ErrNoRows when there is
+// none.
+func (s *Service) GrabByClientItemID(ctx context.Context, clientItemID string) (dbgen.GrabHistory, error) {
+	return s.q.GetLatestGrabByClientItemID(ctx, clientItemID)
+}
+
+// MarkGrabFailed closes a grab as failed, which frees its movie for
+// another grab. The bytes downloaded so far are kept.
+func (s *Service) MarkGrabFailed(ctx context.Context, grab dbgen.GrabHistory) error {
+	return s.q.UpdateGrabStatus(ctx, dbgen.UpdateGrabStatusParams{
+		ID: grab.ID, DownloadStatus: "failed", DownloadedBytes: grab.DownloadedBytes,
+	})
+}
+
 // GrabHistory returns the grab history for a movie, newest first.
 func (s *Service) GrabHistory(ctx context.Context, movieID string) ([]dbgen.GrabHistory, error) {
 	return s.q.ListGrabHistoryByMovie(ctx, movieID)
