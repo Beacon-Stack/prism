@@ -424,6 +424,11 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 		return
 	}
 
+	registerResearchRoute(api, researchDeps{
+		grabs: indexerSvc, blocklist: blocklistSvc, clients: downloaderSvc,
+		search: autoSearchSvc.SearchMovie, logger: logger,
+	})
+
 	// POST /api/v1/movies/{id}/search — single-movie automatic search.
 	huma.Register(api, huma.Operation{
 		OperationID: "auto-search-movie",

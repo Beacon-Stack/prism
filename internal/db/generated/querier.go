@@ -74,6 +74,10 @@ type Querier interface {
 	GetGrabStats(ctx context.Context) (GetGrabStatsRow, error)
 	GetImportListConfig(ctx context.Context, id string) (ImportListConfig, error)
 	GetIndexerConfig(ctx context.Context, id string) (IndexerConfig, error)
+	// The grab a download client knows by this id (for a torrent, its info
+	// hash). An id can come back after a grab was removed and made again, so
+	// the newest wins. Hashes are compared without regard to case.
+	GetLatestGrabByClientItemID(ctx context.Context, clientItemID string) (GrabHistory, error)
 	GetLibrary(ctx context.Context, id string) (Library, error)
 	GetMediaManagement(ctx context.Context) (MediaManagement, error)
 	GetMediaServerConfig(ctx context.Context, id string) (MediaServerConfig, error)
