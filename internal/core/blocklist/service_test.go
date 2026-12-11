@@ -182,3 +182,30 @@ func TestList_MovieTitleJoined(t *testing.T) {
 		t.Error("expected MovieTitle to be joined from movies table")
 	}
 }
+
+func TestIsBlocked_MatchesTheSameReleaseUnderAnotherGUID(t *testing.T) {
+	ctx := context.Background()
+	svc, movieID := newSvc(t)
+	if err := svc.Add(ctx, movieID, "guid-a", "A Film 2020 2160p REMUX GRP", "", "torrent", 1, "slow"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, movie, guid, title string
+		want                     bool
+	}{
+		{"same guid", movieID, "guid-a", "anything", true},
+		{"other guid, same title, other punctuation", movieID, "guid-b", "A.Film.2020.2160p.REMUX-GRP", true},
+		{"other release of the film", movieID, "guid-c", "A.Film.2020.2160p.REMUX-OTHER", false},
+		{"same title, other movie", "another-movie", "guid-d", "A.Film.2020.2160p.REMUX-GRP", false},
+		{"no title", movieID, "guid-e", "", false},
+	} {
+		got, err := svc.IsBlocked(ctx, tc.movie, tc.guid, tc.title)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: blocked = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

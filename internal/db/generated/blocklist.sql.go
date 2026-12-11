@@ -153,3 +153,30 @@ func (q *Queries) ListBlocklist(ctx context.Context, arg ListBlocklistParams) ([
 	}
 	return items, nil
 }
+
+const listBlocklistTitlesByMovie = `-- name: ListBlocklistTitlesByMovie :many
+SELECT release_title FROM blocklist WHERE movie_id = ?
+`
+
+func (q *Queries) ListBlocklistTitlesByMovie(ctx context.Context, movieID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listBlocklistTitlesByMovie, movieID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var release_title string
+		if err := rows.Scan(&release_title); err != nil {
+			return nil, err
+		}
+		items = append(items, release_title)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

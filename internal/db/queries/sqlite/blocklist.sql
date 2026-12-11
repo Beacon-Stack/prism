@@ -7,6 +7,9 @@ RETURNING *;
 -- name: IsBlocklisted :one
 SELECT COUNT(*) FROM blocklist WHERE release_guid = ?;
 
+-- name: ListBlocklistTitlesByMovie :many
+SELECT release_title FROM blocklist WHERE movie_id = ?;
+
 -- name: ListBlocklist :many
 SELECT b.*, m.title AS movie_title
 FROM blocklist b JOIN movies m ON m.id = b.movie_id

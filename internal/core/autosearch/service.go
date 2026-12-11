@@ -268,7 +268,7 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 
 		// Skip blocklisted releases.
 		if s.blocklistSvc != nil {
-			blocked, blErr := s.blocklistSvc.IsBlocklisted(ctx, r.GUID)
+			blocked, blErr := s.blocklistSvc.IsBlocked(ctx, movieID, r.GUID, r.Title)
 			if blErr != nil {
 				s.logger.Warn("auto-search: blocklist check failed", "guid", r.GUID, "error", blErr)
 			} else if blocked {
@@ -552,7 +552,7 @@ func (s *Service) SearchMovieExplain(ctx context.Context, movieID string) (*Expl
 
 		// Blocklist.
 		if s.blocklistSvc != nil {
-			blocked, _ := s.blocklistSvc.IsBlocklisted(ctx, r.GUID)
+			blocked, _ := s.blocklistSvc.IsBlocked(ctx, movieID, r.GUID, r.Title)
 			if blocked {
 				decisions = append(decisions, mkDecision(ReasonBlocklisted))
 				continue

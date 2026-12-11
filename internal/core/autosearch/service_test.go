@@ -323,6 +323,41 @@ func TestSearchMovie_SkipsBlocklisted_GrabsNext(t *testing.T) {
 	}
 }
 
+// One torrent is listed by several indexers, each under its own GUID and
+// with its own punctuation. Blocking it once must block every listing, or
+// asking for another release hands back the same torrent.
+func TestSearchMovie_BlockedReleaseFromAnotherIndexerIsSkipped(t *testing.T) {
+	t.Parallel()
+	env := setup(t)
+	seedWithIndexerAndDownloader(t, env)
+
+	mov := testutil.SeedMovie(t, env.q)
+	q := plugin.Quality{Resolution: "1080p", Source: "bluray", Codec: "x264"}
+	env.mockIdx.releases = []plugin.Release{
+		{GUID: "other-indexer-1", Title: "Inception.2010.1080p.BluRay.x264-SLOW", Protocol: plugin.ProtocolTorrent,
+			DownloadURL: "http://x/slow", Quality: q, Seeds: 90},
+		{GUID: "r-good", Title: "Inception 2010 1080p BluRay x264 FAST", Protocol: plugin.ProtocolTorrent,
+			DownloadURL: "http://x/good", Quality: q, Seeds: 10},
+	}
+
+	ctx := context.Background()
+	err := env.blSvc.Add(ctx, mov.ID, "first-indexer-9", "Inception 2010 1080p BluRay x264 SLOW", "", "torrent", 1000, "slow")
+	if err != nil {
+		t.Fatalf("blocklist add: %v", err)
+	}
+
+	result, err := env.svc.SearchMovie(ctx, mov.ID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Status != autosearch.StatusGrabbed {
+		t.Fatalf("got status %q, want %q (reason: %s)", result.Status, autosearch.StatusGrabbed, result.Reason)
+	}
+	if result.Grab.ReleaseTitle != "Inception 2010 1080p BluRay x264 FAST" {
+		t.Fatalf("grabbed the blocked torrent again: %s", result.Grab.ReleaseTitle)
+	}
+}
+
 func TestSearchMovie_ActiveGrab_Skipped(t *testing.T) {
 	t.Parallel()
 	env := setup(t)
