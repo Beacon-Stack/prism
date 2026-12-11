@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -70,6 +72,43 @@ func (s *Service) IsBlocklisted(ctx context.Context, releaseGUID string) (bool, 
 		return false, fmt.Errorf("checking blocklist: %w", err)
 	}
 	return count > 0, nil
+}
+
+// IsBlocked reports whether a release found for a movie is one that was
+// blocklisted: by its GUID, or by its title among the movie's entries.
+// Indexers list the same torrent under their own GUIDs, so a GUID alone
+// lets a blocked torrent come back from the next indexer.
+func (s *Service) IsBlocked(ctx context.Context, movieID, releaseGUID, releaseTitle string) (bool, error) {
+	byGUID, err := s.IsBlocklisted(ctx, releaseGUID)
+	if err != nil || byGUID {
+		return byGUID, err
+	}
+	want := titleKey(releaseTitle)
+	if want == "" {
+		return false, nil
+	}
+	titles, err := s.q.ListBlocklistTitlesByMovie(ctx, movieID)
+	if err != nil {
+		return false, fmt.Errorf("listing blocklisted titles: %w", err)
+	}
+	for _, title := range titles {
+		if titleKey(title) == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// titleKey reduces a release title to its letters and digits, lowercased.
+// Indexers write one release as "A.Film.2020-GRP" and "A Film 2020 GRP".
+func titleKey(title string) string {
+	var b strings.Builder
+	for _, r := range title {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
 }
 
 // List returns a paginated list of blocklist entries, newest first.

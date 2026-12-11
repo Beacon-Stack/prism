@@ -104,6 +104,7 @@ type Querier interface {
 	ListActivities(ctx context.Context, arg ListActivitiesParams) ([]ActivityLog, error)
 	ListAllTMDBIDs(ctx context.Context) ([]int64, error)
 	ListBlocklist(ctx context.Context, arg ListBlocklistParams) ([]ListBlocklistRow, error)
+	ListBlocklistTitlesByMovie(ctx context.Context, movieID string) ([]string, error)
 	ListCollections(ctx context.Context) ([]Collection, error)
 	ListCustomFormatScores(ctx context.Context, qualityProfileID string) ([]CustomFormatScore, error)
 	ListCustomFormats(ctx context.Context) ([]CustomFormat, error)
