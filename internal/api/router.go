@@ -43,6 +43,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/recyclebin"
 	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/stats"
@@ -79,6 +80,7 @@ type RouterConfig struct {
 	DownloaderService        *downloader.Service
 	BlocklistService         *blocklist.Service
 	RemovalService           *removal.Service
+	RecycleBinService        *recyclebin.Service
 	QueueService             *queue.Service
 	Scheduler                *scheduler.Scheduler
 	NotifyStore              *notify.Store
@@ -274,6 +276,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 
 	if cfg.MediaManagementService != nil {
 		v1.RegisterMediaManagementRoutes(humaAPI, cfg.MediaManagementService)
+	}
+
+	if cfg.RecycleBinService != nil {
+		v1.RegisterRecycleBinRoutes(humaAPI, cfg.RecycleBinService)
 	}
 
 	if cfg.DownloadHandlingService != nil {

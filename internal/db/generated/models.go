@@ -187,6 +187,8 @@ type MediaManagement struct {
 	ImportExtraFiles       bool   `json:"importExtraFiles"`
 	ExtraFileExtensions    string `json:"extraFileExtensions"`
 	UnmonitorDeletedMovies bool   `json:"unmonitorDeletedMovies"`
+	RecycleBinPath         string `json:"recycleBinPath"`
+	RecycleBinCleanupDays  int64  `json:"recycleBinCleanupDays"`
 }
 
 type MediaServerConfig struct {

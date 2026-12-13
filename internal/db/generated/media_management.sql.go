@@ -10,7 +10,7 @@ import (
 )
 
 const getMediaManagement = `-- name: GetMediaManagement :one
-SELECT id, rename_movies, standard_movie_format, movie_folder_format, colon_replacement, import_extra_files, extra_file_extensions, unmonitor_deleted_movies FROM media_management WHERE id = 1
+SELECT id, rename_movies, standard_movie_format, movie_folder_format, colon_replacement, import_extra_files, extra_file_extensions, unmonitor_deleted_movies, recycle_bin_path, recycle_bin_cleanup_days FROM media_management WHERE id = 1
 `
 
 func (q *Queries) GetMediaManagement(ctx context.Context) (MediaManagement, error) {
@@ -25,6 +25,8 @@ func (q *Queries) GetMediaManagement(ctx context.Context) (MediaManagement, erro
 		&i.ImportExtraFiles,
 		&i.ExtraFileExtensions,
 		&i.UnmonitorDeletedMovies,
+		&i.RecycleBinPath,
+		&i.RecycleBinCleanupDays,
 	)
 	return i, err
 }
@@ -37,9 +39,11 @@ SET rename_movies            = ?,
     colon_replacement        = ?,
     import_extra_files       = ?,
     extra_file_extensions    = ?,
-    unmonitor_deleted_movies = ?
+    unmonitor_deleted_movies = ?,
+    recycle_bin_path         = ?,
+    recycle_bin_cleanup_days = ?
 WHERE id = 1
-RETURNING id, rename_movies, standard_movie_format, movie_folder_format, colon_replacement, import_extra_files, extra_file_extensions, unmonitor_deleted_movies
+RETURNING id, rename_movies, standard_movie_format, movie_folder_format, colon_replacement, import_extra_files, extra_file_extensions, unmonitor_deleted_movies, recycle_bin_path, recycle_bin_cleanup_days
 `
 
 type UpdateMediaManagementParams struct {
@@ -50,6 +54,8 @@ type UpdateMediaManagementParams struct {
 	ImportExtraFiles       bool   `json:"importExtraFiles"`
 	ExtraFileExtensions    string `json:"extraFileExtensions"`
 	UnmonitorDeletedMovies bool   `json:"unmonitorDeletedMovies"`
+	RecycleBinPath         string `json:"recycleBinPath"`
+	RecycleBinCleanupDays  int64  `json:"recycleBinCleanupDays"`
 }
 
 func (q *Queries) UpdateMediaManagement(ctx context.Context, arg UpdateMediaManagementParams) (MediaManagement, error) {
@@ -61,6 +67,8 @@ func (q *Queries) UpdateMediaManagement(ctx context.Context, arg UpdateMediaMana
 		arg.ImportExtraFiles,
 		arg.ExtraFileExtensions,
 		arg.UnmonitorDeletedMovies,
+		arg.RecycleBinPath,
+		arg.RecycleBinCleanupDays,
 	)
 	var i MediaManagement
 	err := row.Scan(
@@ -72,6 +80,8 @@ func (q *Queries) UpdateMediaManagement(ctx context.Context, arg UpdateMediaMana
 		&i.ImportExtraFiles,
 		&i.ExtraFileExtensions,
 		&i.UnmonitorDeletedMovies,
+		&i.RecycleBinPath,
+		&i.RecycleBinCleanupDays,
 	)
 	return i, err
 }

@@ -333,6 +333,10 @@ export interface MediaManagement {
   import_extra_files: boolean;
   extra_file_extensions: string;
   unmonitor_deleted_movies: boolean;
+  /** Folder removed files are moved to; "" when none is set. */
+  recycle_bin_path: string;
+  /** Files older than this in the recycle bin are deleted; 0 = never. */
+  recycle_bin_cleanup_days: number;
 }
 
 // Library disk import

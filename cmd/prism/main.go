@@ -45,6 +45,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/recyclebin"
 	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/seedenforcer"
@@ -358,6 +359,7 @@ func run() error {
 	cfSvc := customformat.NewService(queries)
 
 	mmSvc := mediamanagement.NewService(queries)
+	recycleSvc := recyclebin.New(mmSvc, logger)
 	dhSvc := downloadhandling.NewService(queries)
 
 	// MediaInfo scanner
@@ -447,6 +449,7 @@ func run() error {
 	sched.Add(jobs.ActivityPrune(activitySvc, logger))
 	sched.Add(jobs.WatchSync(watchSyncSvc, logger))
 	sched.Add(jobs.AvailabilityRefresh(availabilitySvc, logger))
+	sched.Add(jobs.RecycleBinCleanup(recycleSvc, logger))
 
 	// Pulse integration (optional)
 	cfgrrIntegration, err := pulse.New(cfg.Pulse, cfg.Server.Host, cfg.Server.Port, cfg.Auth.APIKey.Value(), logger)
@@ -539,6 +542,7 @@ func run() error {
 		Scheduler:                sched,
 		HealthService:            healthSvc,
 		MediaManagementService:   mmSvc,
+		RecycleBinService:        recycleSvc,
 		DownloadHandlingService:  dhSvc,
 		RadarrImportService:      radarrImportSvc,
 		StatsService:             statsSvc,

@@ -35,6 +35,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/movie"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/recyclebin"
 	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/stats"
 	"github.com/beacon-stack/prism/internal/core/tag"
@@ -151,6 +152,7 @@ func newIntegrationRouterFromDB(t *testing.T, q *dbgen.Queries, sqlDBs ...*sql.D
 		logger)
 	statsSvc := stats.NewService(q, movieSvc)
 	mmSvc := mediamanagement.NewService(q)
+	recycleSvc := recyclebin.New(mmSvc, logger)
 	dhSvc := downloadhandling.NewService(q)
 	msSvc := mediaserver.NewService(q, reg)
 	tagSvc := tag.NewService(q)
@@ -198,6 +200,7 @@ func newIntegrationRouterFromDB(t *testing.T, q *dbgen.Queries, sqlDBs ...*sql.D
 		HealthService:            healthSvc,
 		StatsService:             statsSvc,
 		MediaManagementService:   mmSvc,
+		RecycleBinService:        recycleSvc,
 		DownloadHandlingService:  dhSvc,
 		MediaServerService:       msSvc,
 		TagService:               tagSvc,

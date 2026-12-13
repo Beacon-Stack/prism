@@ -25,3 +25,17 @@ export function useUpdateMediaManagement() {
     onError: (err) => toast.error((err as Error).message),
   });
 }
+
+export function useEmptyRecycleBin() {
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<{ deleted: number }>("/recycle-bin/empty", { method: "POST" }),
+    onSuccess: (r) =>
+      toast.success(
+        r.deleted === 1
+          ? "Deleted 1 file from the recycle bin"
+          : `Deleted ${r.deleted} files from the recycle bin`,
+      ),
+    onError: (err) => toast.error((err as Error).message),
+  });
+}
