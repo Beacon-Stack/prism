@@ -80,7 +80,9 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
       title: `Remove ${fileName(r.path)}?`,
       message:
         "The file is moved to the recycle bin. You can put it back from the Removed list until the bin is cleaned up." +
-        (r.only_file ? " It is this movie's only file." : ""),
+        (r.only_file
+          ? " It is this movie's only file: Prism will not fetch the movie again until you ask."
+          : ""),
       confirmLabel: "Remove file",
     });
     if (ok) approve.mutate(r.id);
@@ -124,7 +126,10 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
       {r.only_file && r.status === "pending" && (
         <p style={{ ...muted, color: "var(--color-warning)" }}>
           This is the only file of {r.movie_title || "its movie"}. Removing it
-          leaves the movie without a file. Its status stays as it is.
+          leaves the movie without a file. Its status stays as it is, and
+          Prism will not fetch it again until you ask: Grab again or Restore
+          on the Removed tab, a search or grab on the movie's page, or Fetch
+          it again there.
         </p>
       )}
       {r.last_error && r.status === "pending" && (

@@ -226,7 +226,26 @@ export function useGrabRelease() {
         `/movies/${movieId}/releases/grab`,
         { method: "POST", body: JSON.stringify({ guid, ...body }) }
       ),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["queue"] }),
+    onSuccess: (_, { movieId }) => {
+      qc.invalidateQueries({ queryKey: ["queue"] });
+      // A grab ends the movie's hold.
+      qc.invalidateQueries({ queryKey: ["movies", movieId] });
+    },
+  });
+}
+
+/** Lets Prism fetch a movie held after its file was removed. */
+export function useEndMovieHold() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<Movie>(`/movies/${id}/hold`, { method: "DELETE" }),
+    onSuccess: (m) => {
+      qc.setQueryData(["movies", m.id], m);
+      qc.invalidateQueries({ queryKey: ["movies"] });
+      toast.success("Prism will fetch this movie again as usual");
+    },
+    onError: (err) => toast.error((err as Error).message),
   });
 }
 

@@ -136,7 +136,11 @@ export function useRestoreRemovedFile() {
   return useMutation({
     mutationFn: (id: string) =>
       apiFetch<RemovedFile>(`/removed-files/${id}/restore`, { method: "POST" }),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["removed-files"] }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["removed-files"] });
+      // Restoring ends the movie's hold.
+      qc.invalidateQueries({ queryKey: ["movies"] });
+    },
   });
 }
 
@@ -149,6 +153,7 @@ interface RegrabResult {
 
 /** Downloads a removed file again. */
 export function useGrabRemovedFileAgain() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) =>
       apiFetch<RegrabResult>(`/removed-files/${id}/grab`, { method: "POST" }),
@@ -164,5 +169,7 @@ export function useGrabRemovedFileAgain() {
       }
     },
     onError: (err) => toast.error((err as Error).message),
+    // Asking for the movie ends its hold, whatever the search found.
+    onSettled: () => qc.invalidateQueries({ queryKey: ["movies"] }),
   });
 }

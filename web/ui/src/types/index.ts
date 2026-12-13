@@ -64,6 +64,12 @@ export interface Movie {
   added_at: string;
   updated_at: string;
   metadata_refreshed_at?: string;
+  /**
+   * Set while the movie is held: its last file was removed through a
+   * removal request, and nothing automatic fetches it again until a
+   * person asks.
+   */
+  held_since?: string;
   watch_status?: {
     watched: boolean;
     play_count: number;

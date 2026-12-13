@@ -123,3 +123,32 @@ describe("MovieDetail — a file that is gone", () => {
     await waitFor(() => expect(screen.getByTestId("file-status-card")).toHaveTextContent(/Missing/));
   });
 });
+
+describe("MovieDetail — a held movie", () => {
+  it("says its file was removed and Prism waits, and lets the person end the hold", async () => {
+    let movie: Record<string, unknown> = { ...movieFixture, held_since: "2026-12-13T10:00:00Z" };
+    const ended: string[] = [];
+    server.use(
+      http.get("/api/v1/movies/movie-1", () => HttpResponse.json(movie)),
+      http.get("/api/v1/movies/movie-1/files", () => HttpResponse.json([])),
+      http.get("/api/v1/movies/movie-1/credits", () => HttpResponse.json({ cast: [], crew: [], recommendations: [] })),
+      http.delete("/api/v1/movies/movie-1/hold", () => {
+        ended.push("movie-1");
+        movie = { ...movieFixture };
+        return HttpResponse.json(movie);
+      }),
+    );
+
+    renderAt("/movies/movie-1");
+
+    const notice = await screen.findByTestId("held-notice");
+    expect(notice).toHaveTextContent(
+      `Its file was removed on ${new Date("2026-12-13T10:00:00Z").toLocaleDateString()}. Prism will not fetch it again until you ask.`,
+    );
+    expect(screen.getByTestId("file-status-card")).not.toHaveTextContent("searching");
+
+    screen.getByRole("button", { name: "Fetch it again" }).click();
+    await waitFor(() => expect(ended).toEqual(["movie-1"]));
+    await waitFor(() => expect(screen.queryByTestId("held-notice")).not.toBeInTheDocument());
+  });
+});

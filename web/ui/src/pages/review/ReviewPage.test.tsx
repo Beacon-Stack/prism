@@ -130,7 +130,8 @@ describe("ReviewPage", () => {
     renderPage();
     expect(
       await screen.findByText(/This is the only file of Heat/),
-    ).toBeInTheDocument();
+    ).toHaveTextContent("Prism will not fetch it again until you ask");
+    expect(screen.queryByText(/Its status stays as it is\.$/)).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Not removed: the file has changed since it was marked",
     );
