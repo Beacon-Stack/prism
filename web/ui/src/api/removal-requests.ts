@@ -14,6 +14,8 @@ export interface RemovalRequest {
   note?: string;
   /** The copy that is kept, when this file is a duplicate. */
   keep_path?: string;
+  /** Other names of the file (hard links) inside the libraries, removed with it. */
+  also_paths: string[];
   /** The app that marked it, such as "atlas". */
   requested_by?: string;
   /** checking: approved, and being checked and moved to the recycle bin. */
@@ -29,6 +31,12 @@ export interface RemovalRequest {
   only_file: boolean;
   /** How many names the file has on disk (hard links). */
   link_count?: number;
+  /**
+   * Names of the file the request does not remove (link_count - 1 -
+   * also_paths), usually the download still being seeded. Above 0,
+   * removing it frees no space until those are gone too.
+   */
+  names_elsewhere?: number;
   /** The record of the removed file, once removed. */
   removed_file_id?: string;
 }
@@ -87,6 +95,10 @@ export interface RemovedFile {
   removal_request_id?: string;
   /** Where the file was. */
   path: string;
+  /** Other names of the file (hard links) removed with it. */
+  also_paths: string[];
+  /** What could not be done to the other names, on removal or restore. */
+  warning?: string;
   size_bytes: number;
   /** Empty once the movie is deleted from Prism. */
   movie_id?: string;

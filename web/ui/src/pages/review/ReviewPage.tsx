@@ -80,6 +80,9 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
       title: `Remove ${fileName(r.path)}?`,
       message:
         "The file is moved to the recycle bin. You can put it back from the Removed list until the bin is cleaned up." +
+        (r.also_paths.length > 0
+          ? ` Its ${r.also_paths.length === 1 ? "other name goes" : `${r.also_paths.length} other names go`} too.`
+          : "") +
         (r.only_file
           ? " It is this movie's only file: Prism will not fetch the movie again until you ask."
           : ""),
@@ -123,6 +126,19 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
           Copy that is kept: <span style={mono}>{r.keep_path}</span>
         </p>
       )}
+      {r.also_paths.length > 0 && (
+        <div style={muted}>
+          {r.status === "removed" ? "Also removed" : "Also removes"} its other{" "}
+          {r.also_paths.length === 1 ? "name" : "names"} in the library:
+          <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            {r.also_paths.map((p) => (
+              <li key={p} style={mono}>
+                {p}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {r.only_file && r.status === "pending" && (
         <p style={{ ...muted, color: "var(--color-warning)" }}>
           This is the only file of {r.movie_title || "its movie"}. Removing it
@@ -130,6 +146,13 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
           Prism will not fetch it again until you ask: Grab again or Restore
           on the Removed tab, a search or grab on the movie's page, or Fetch
           it again there.
+        </p>
+      )}
+      {(r.names_elsewhere ?? 0) > 0 && r.status === "pending" && (
+        <p style={{ ...muted, color: "var(--color-warning)" }}>
+          This file has another name outside the library, usually the download
+          still being seeded. Removing it here frees no space until that one is
+          gone too.
         </p>
       )}
       {r.last_error && r.status === "pending" && (
@@ -251,6 +274,22 @@ function RemovedFileCard({ file: f }: { file: RemovedFile }) {
           </>
         )}
       </p>
+      {f.also_paths.length > 0 && (
+        <div style={muted}>
+          Removed with its other {f.also_paths.length === 1 ? "name" : "names"}
+          {f.state === "restored" ? ", made again on restore where possible" : ""}:
+          <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            {f.also_paths.map((p) => (
+              <li key={p} style={mono}>
+                {p}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {f.warning && (
+        <p style={{ ...muted, color: "var(--color-warning)" }}>{f.warning}</p>
+      )}
       {f.last_error && f.state === "in_bin" && (
         <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
           Not put back: {f.last_error}
@@ -355,6 +394,9 @@ export default function ReviewPage() {
         title="Review"
         description="Files another app marked for removal. Nothing is removed until you say so here, and removed files go to the recycle bin."
       />
+      <p style={{ ...muted, marginTop: -8, marginBottom: 16 }}>
+        Space is freed only when the recycle bin is emptied.
+      </p>
       <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
         {tabs.map((t) => (
           <button

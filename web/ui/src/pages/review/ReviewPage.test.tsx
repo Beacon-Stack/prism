@@ -16,6 +16,7 @@ const request: RemovalRequest = {
   size_bytes: 1_500_000_000,
   reason: "duplicate_title",
   keep_path: "/data/movies/Heat (1995)/Heat (1995).mkv",
+  also_paths: [],
   requested_by: "atlas",
   status: "pending",
   created_at: "2026-01-01T00:00:00Z",
@@ -28,6 +29,7 @@ const request: RemovalRequest = {
 const removedFile: RemovedFile = {
   id: "rf1",
   path: "/data/movies/Heat.1995.720p/Heat.1995.720p.mkv",
+  also_paths: [],
   size_bytes: 1_500_000_000,
   movie_id: "m1",
   movie_title: "Heat",
@@ -135,6 +137,36 @@ describe("ReviewPage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Not removed: the file has changed since it was marked",
     );
+  });
+
+  it("lists the other names removed with a file, and warns of a name outside the library", async () => {
+    serve([
+      {
+        ...request,
+        also_paths: ["/data/movies/Heat dup/Heat.mkv"],
+        link_count: 3,
+        names_elsewhere: 1,
+      },
+    ]);
+    renderPage();
+    expect(
+      await screen.findByText("/data/movies/Heat dup/Heat.mkv"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "This file has another name outside the library, usually the download still being seeded. Removing it here frees no space until that one is gone too.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Space is freed only when the recycle bin is emptied."),
+    ).toBeInTheDocument();
+  });
+
+  it("does not warn when every other name is removed with the file", async () => {
+    serve([{ ...request, also_paths: ["/data/movies/b.mkv"], link_count: 2 }]);
+    renderPage();
+    expect(await screen.findByText("/data/movies/b.mkv")).toBeInTheDocument();
+    expect(screen.queryByText(/another name outside the library/)).toBeNull();
   });
 
   it("shows a file being checked, with nothing to press", async () => {
