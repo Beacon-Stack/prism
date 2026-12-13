@@ -382,8 +382,8 @@ func (s *Service) checked(ctx context.Context, row dbgen.RemovalRequest) (target
 }
 
 // remove carries out a request: the file goes to the recycle bin, its
-// record is dropped (the movie keeps its status) and what was removed is
-// recorded.
+// record is dropped (the movie keeps its status, and is held when this
+// was its last file) and what was removed is recorded.
 func (s *Service) remove(ctx context.Context, row dbgen.RemovalRequest) error {
 	t, err := s.checked(ctx, row)
 	if err != nil {
@@ -420,7 +420,7 @@ func (s *Service) remove(ctx context.Context, row dbgen.RemovalRequest) error {
 		s.logger.ErrorContext(ctx, "file moved to the recycle bin, but the record of it could not be stored",
 			"path", row.Path, "recycled_to", binPath, "error", err)
 	}
-	if err := s.files.DeleteFileWith(ctx, t.file.ID, movie.DeleteFileOptions{KeepStatus: true}); err != nil {
+	if err := s.files.DeleteFileWith(ctx, t.file.ID, movie.DeleteFileOptions{KeepStatus: true, Hold: true}); err != nil {
 		// The next library scan finds the file missing.
 		s.logger.WarnContext(ctx, "file moved to the recycle bin, but its record could not be dropped",
 			"path", row.Path, "error", err)

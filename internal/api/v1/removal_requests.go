@@ -153,7 +153,7 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/removal-requests/{id}/remove",
 		Summary:       "Move the file a request names to the recycle bin",
-		Description:   "Checks the file again (inside a library folder, tracked, unchanged), then moves it to the recycle bin and drops Prism's record of it; the movie keeps its status. Refused with 422, saying why, when no recycle bin folder is set or a check fails. Answers 202 with status checking: an identical copy is compared in full and the move runs after the response, and the request ends removed, or pending with last_error. 409 when it was decided or is being removed.",
+		Description:   "Checks the file again (inside a library folder, tracked, unchanged), then moves it to the recycle bin and drops Prism's record of it; the movie keeps its status, and when this was its last file the movie is held: nothing automatic fetches it again until a person asks. Refused with 422, saying why, when no recycle bin folder is set or a check fails. Answers 202 with status checking: an identical copy is compared in full and the move runs after the response, and the request ends removed, or pending with last_error. 409 when it was decided or is being removed.",
 		Tags:          []string{"Removal requests"},
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *removalIDInput) (*removalRequestOutput, error) {
@@ -286,7 +286,7 @@ func registerRemovedFileRoutes(api huma.API, svc *removal.Service) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/removed-files/{id}/restore",
 		Summary:       "Put a removed file back from the recycle bin",
-		Description:   "Moves the file back to where it was and makes Prism's record of it again. Never overwrites: refused with 422 when something is already there, the file is no longer in the bin, or the movie is gone from Prism. Answers 202 with state restoring; the move runs after the response and ends restored, or in_bin with last_error.",
+		Description:   "Moves the file back to where it was, makes Prism's record of it again and ends the movie's hold. Never overwrites: refused with 422 when something is already there, the file is no longer in the bin, or the movie is gone from Prism. Answers 202 with state restoring; the move runs after the response and ends restored, or in_bin with last_error.",
 		Tags:          []string{"Removal requests"},
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *removalIDInput) (*removedFileOutput, error) {

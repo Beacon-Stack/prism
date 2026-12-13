@@ -149,6 +149,22 @@ func TestIntegration_RemovalRequests(t *testing.T) {
 	}
 	rfID, _ := removed.Items[0]["id"].(string)
 
+	// Its last file is gone: the movie is held. Grabbing the removed file
+	// again is a person asking for it, which ends the hold whatever the
+	// search finds (there are no indexers here).
+	heldSince := func() any {
+		var mv map[string]any
+		mustDecode(t, do(t, h, http.MethodGet, "/api/v1/movies/"+movie.ID, nil), &mv)
+		return mv["held_since"]
+	}
+	if heldSince() == nil {
+		t.Fatal("movie not held after its last file was removed")
+	}
+	do(t, h, http.MethodPost, "/api/v1/removed-files/"+rfID+"/grab", nil)
+	if heldSince() != nil {
+		t.Error("movie still held after its removed file was grabbed again")
+	}
+
 	if rec := do(t, h, http.MethodPost, "/api/v1/removed-files/"+rfID+"/restore", nil); rec.Code != http.StatusAccepted {
 		t.Fatalf("restore = %d; body: %s", rec.Code, rec.Body)
 	}

@@ -313,6 +313,11 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 		}); err != nil {
 			return fmt.Errorf("updating movie status: %w", err)
 		}
+		// A file for it is here: a movie held after its file was removed
+		// is fetched as usual again.
+		if err := dbq.EndMovieHold(ctx, grab.MovieID); err != nil {
+			return fmt.Errorf("ending movie hold: %w", err)
+		}
 		return nil
 	}
 

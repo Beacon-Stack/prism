@@ -97,6 +97,9 @@ func runRSSSync(
 		if activeMovies[m.ID] {
 			continue // already downloading something for this movie
 		}
+		if m.HeldSince != nil {
+			continue // its file was removed; fetched again only when a person asks
+		}
 
 		// Skip movies that haven't reached their minimum availability threshold.
 		if !movieEligibleForGrab(m.MinimumAvailability, m.Status) {

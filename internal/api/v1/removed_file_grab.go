@@ -138,7 +138,7 @@ func RegisterRemovedFileGrabRoute(api huma.API, svc *removal.Service, indexerSvc
 		grab: func(ctx context.Context, movieID string, body grabReleaseBody) (*grabHistoryBody, error) {
 			return grabRelease(ctx, gd, movieID, body)
 		},
-		search: autoSearchSvc.SearchMovie,
+		search: searchAskedFor(movieSvc, autoSearchSvc),
 	}
 	type output struct {
 		Body *regrabBody

@@ -287,7 +287,7 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 		Description: "Searches all indexers, picks the best release that satisfies the movie's quality profile, and submits it to a download client. Works on both monitored and unmonitored movies.",
 		Tags:        []string{"Releases"},
 	}, func(ctx context.Context, input *autoSearchInput) (*autoSearchOutput, error) {
-		result, err := autoSearchSvc.SearchMovie(ctx, input.MovieID)
+		result, err := searchAskedFor(movieSvc, autoSearchSvc)(ctx, input.MovieID)
 		if err != nil {
 			return nil, autoSearchError(err)
 		}
@@ -337,6 +337,20 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 			Total:   len(ids),
 		}}, nil
 	})
+}
+
+// searchAskedFor returns the search for a movie a person asked for: the
+// movie's Search button, or grabbing a removed file again. A person asking
+// ends the movie's hold first; automatic searches (search on add, bulk
+// search, a replacement for a stalled download) call SearchMovie as it is,
+// which skips a held movie.
+func searchAskedFor(movieSvc *movie.Service, autoSearchSvc *autosearch.Service) func(context.Context, string) (*autosearch.Result, error) {
+	return func(ctx context.Context, movieID string) (*autosearch.Result, error) {
+		if _, err := movieSvc.EndHold(ctx, movieID); err != nil && !errors.Is(err, movie.ErrNotFound) {
+			return nil, err
+		}
+		return autoSearchSvc.SearchMovie(ctx, movieID)
+	}
 }
 
 // grabDeps is what grabbing a chosen release needs.
@@ -497,6 +511,12 @@ func grabRelease(ctx context.Context, d grabDeps, movieID string, body grabRelea
 	}
 
 	indexerSvc.NoteAdvertisedSeeds(ctx, body.IndexerID, body.GUID, body.UncheckedSeeds)
+
+	// A person picked this release: if the movie was held after its file
+	// was removed, it no longer is.
+	if _, err := movieSvc.EndHold(ctx, movieID); err != nil {
+		logger.Warn("grab: could not end the movie's hold", "movie_id", movieID, "error", err)
+	}
 
 	grabbedAt, _ := time.Parse(time.RFC3339, history.GrabbedAt)
 	out := &grabHistoryBody{

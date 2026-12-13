@@ -73,6 +73,8 @@ type Querier interface {
 	DeleteSetting(ctx context.Context, key string) error
 	DeleteTag(ctx context.Context, id string) error
 	DetachQualityProfileFromPulse(ctx context.Context, id string) error
+	EndMovieHold(ctx context.Context, id string) error
+	EndMovieHoldReturning(ctx context.Context, id string) (Movie, error)
 	FailRemovalCheck(ctx context.Context, arg FailRemovalCheckParams) error
 	FailRestore(ctx context.Context, arg FailRestoreParams) error
 	FinishRestore(ctx context.Context, arg FinishRestoreParams) error
@@ -116,6 +118,7 @@ type Querier interface {
 	// "Owned" is a movie with a file: the share watched is of what can be watched.
 	GetWatchTotals(ctx context.Context) (GetWatchTotalsRow, error)
 	GetWatchesByMonth(ctx context.Context) ([]GetWatchesByMonthRow, error)
+	HoldMovie(ctx context.Context, arg HoldMovieParams) error
 	InsertActivity(ctx context.Context, arg InsertActivityParams) error
 	InsertStorageSnapshot(ctx context.Context, arg InsertStorageSnapshotParams) error
 	InsertWatchEvent(ctx context.Context, arg InsertWatchEventParams) error

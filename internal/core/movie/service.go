@@ -52,6 +52,10 @@ type Movie struct {
 	AddedAt             time.Time
 	UpdatedAt           time.Time
 	MetadataRefreshedAt *time.Time
+	// HeldSince is set while the movie is held: its last file was removed
+	// through a removal request, and nothing automatic fetches it again
+	// until a person asks for it or a file for it is imported.
+	HeldSince *time.Time
 }
 
 // AddRequest carries the fields needed to add a movie to the library.
@@ -707,6 +711,13 @@ func rowToMovie(row dbgen.Movie) (Movie, error) {
 	path := dbutil.NullStringValue(row.Path)
 	preferredEdition := dbutil.NullStringValue(row.PreferredEdition)
 
+	var heldSince *time.Time
+	if row.HeldSince != nil {
+		if t, err := time.Parse(time.RFC3339, *row.HeldSince); err == nil {
+			heldSince = &t
+		}
+	}
+
 	return Movie{
 		ID:                  row.ID,
 		TMDBID:              int(row.TmdbID),
@@ -730,6 +741,7 @@ func rowToMovie(row dbgen.Movie) (Movie, error) {
 		AddedAt:             addedAt,
 		UpdatedAt:           updatedAt,
 		MetadataRefreshedAt: metadataRefreshedAt,
+		HeldSince:           heldSince,
 	}, nil
 }
 

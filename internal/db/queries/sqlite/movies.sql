@@ -191,3 +191,12 @@ LIMIT ?;
 -- name: ListMovieGenres :many
 -- Every movie's genre list, to work out which genres the library leans to.
 SELECT genres_json FROM movies;
+
+-- name: HoldMovie :exec
+UPDATE movies SET held_since = ? WHERE id = ?;
+
+-- name: EndMovieHold :exec
+UPDATE movies SET held_since = NULL WHERE id = ?;
+
+-- name: EndMovieHoldReturning :one
+UPDATE movies SET held_since = NULL WHERE id = ? RETURNING *;

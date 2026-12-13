@@ -30,6 +30,7 @@ type fakeQuerier struct {
 	createdFile   *dbgen.CreateMovieFileParams
 	updatedPath   *dbgen.UpdateMoviePathParams
 	updatedStatus *dbgen.UpdateMovieStatusParams
+	endedHold     string // movie whose hold was ended
 
 	// fileDone is closed when CreateMovieFile is called (if non-nil).
 	fileDone chan struct{}
@@ -66,6 +67,12 @@ func (f *fakeQuerier) UpdateMovieStatus(_ context.Context, p dbgen.UpdateMovieSt
 	return f.movie, nil
 }
 
+func (f *fakeQuerier) EndMovieHold(_ context.Context, movieID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.endedHold = movieID
+	return nil
+}
 func (f *fakeQuerier) GetMediaManagement(_ context.Context) (dbgen.MediaManagement, error) {
 	return dbgen.MediaManagement{
 		ID:                  1,
@@ -217,6 +224,12 @@ func TestImport_SingleFile(t *testing.T) {
 	}
 	if us.Status != "downloaded" {
 		t.Errorf("movie status = %q, want \"downloaded\"", us.Status)
+	}
+	fq.mu.Lock()
+	ended := fq.endedHold
+	fq.mu.Unlock()
+	if ended != movieID {
+		t.Errorf("hold ended for %q; want an import to end the movie's hold", ended)
 	}
 
 	if gotComplete.Load() == nil {

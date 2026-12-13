@@ -225,6 +225,7 @@ type Movie struct {
 	ReleaseDate         string  `json:"releaseDate"`
 	PreferredEdition    *string `json:"preferredEdition"`
 	RowID               int64   `json:"rowId"`
+	HeldSince           *string `json:"heldSince"`
 }
 
 type MovieFile struct {
