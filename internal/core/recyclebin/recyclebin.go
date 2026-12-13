@@ -41,6 +41,9 @@ type Service struct {
 	mm     SettingsGetter
 	logger *slog.Logger
 	now    func() time.Time
+	// rename is os.Rename; tests make it fail as it does across
+	// filesystems, so the copy is exercised.
+	rename func(oldpath, newpath string) error
 }
 
 // New creates a Service.
@@ -48,7 +51,7 @@ func New(mm SettingsGetter, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Service{mm: mm, logger: logger, now: time.Now}
+	return &Service{mm: mm, logger: logger, now: time.Now, rename: os.Rename}
 }
 
 // Folder returns the recycle bin folder, or "" when none is set.
@@ -68,7 +71,9 @@ func (s *Service) Folder(ctx context.Context) (string, error) {
 // On a different filesystem from the bin the file is copied and then
 // removed, which for a large file can take minutes; the copy is made
 // under a temporary name, so the bin never holds half a file under the
-// real one, and the original stays if the copy fails.
+// real one, and the original stays if the copy fails. The original is
+// removed only once the copy is synced to disk, has the original's size
+// and is in the bin under its own name.
 func (s *Service) Recycle(ctx context.Context, path, libraryRoot string) (string, error) {
 	bin, err := s.Folder(ctx)
 	if err != nil {
@@ -94,7 +99,7 @@ func (s *Service) moveToBin(bin, path, libraryRoot string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil { //nolint:gosec // a media folder; others in the group read it
 		return "", fmt.Errorf("creating recycle bin folder: %w", err)
 	}
-	if err := move(path, dest); err != nil {
+	if err := s.move(path, dest); err != nil {
 		return "", fmt.Errorf("moving %s to the recycle bin: %w", path, err)
 	}
 	// The cleanup period counts from when the file was recycled.
@@ -123,7 +128,7 @@ func (s *Service) Restore(binPath, dest string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil { //nolint:gosec // a media folder; others in the group read it
 		return err
 	}
-	if err := moveNoReplace(binPath, dest); err != nil {
+	if err := s.moveNoReplace(binPath, dest); err != nil {
 		return err
 	}
 	s.logger.Info("restored file from the recycle bin", "from", binPath, "to", dest)
@@ -234,14 +239,15 @@ func uniquePath(p string) string {
 
 // move renames src to dst, or copies and removes src when they are on
 // different filesystems. On a failed copy, src is left in place.
-func move(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
+func (s *Service) move(src, dst string) error {
+	if err := s.rename(src, dst); err == nil {
 		return nil
 	}
 	tmp, err := copyToTemp(src, dst)
 	if err != nil {
 		return err
 	}
+	// tmp and dst are in one folder, so this is a plain rename.
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -253,7 +259,7 @@ func move(src, dst string) error {
 // an existing dst. A hard link is tried first, which fails when dst
 // exists; where none can be made (another filesystem, or one without
 // links), dst is checked just before the move.
-func moveNoReplace(src, dst string) error {
+func (s *Service) moveNoReplace(src, dst string) error {
 	err := os.Link(src, dst)
 	if err == nil {
 		return os.Remove(src)
@@ -264,28 +270,37 @@ func moveNoReplace(src, dst string) error {
 	if _, err := os.Lstat(dst); err == nil {
 		return ErrTaken
 	}
-	return move(src, dst)
+	return s.move(src, dst)
 }
 
 // copyToTemp copies src to a temporary file next to dst and returns its
-// name.
+// name, once the copy is synced to disk and has src's size.
 func copyToTemp(src, dst string) (string, error) {
 	in, err := os.Open(src) //nolint:gosec // a path Prism chose
 	if err != nil {
 		return "", err
 	}
 	defer in.Close()
+	srcInfo, err := in.Stat()
+	if err != nil {
+		return "", err
+	}
 	tmp := dst + ".prism-tmp"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644) //nolint:gosec // a media file; others in the group read it
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return "", err
+	n, err := io.Copy(out, in)
+	if err == nil && n != srcInfo.Size() {
+		err = fmt.Errorf("copied %d of %d bytes", n, srcInfo.Size())
 	}
-	if err := out.Close(); err != nil {
+	if err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}

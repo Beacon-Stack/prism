@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -200,5 +201,51 @@ func TestWithin(t *testing.T) {
 		if got := within(filepath.FromSlash(c.dir), filepath.FromSlash(c.p)); got != c.want {
 			t.Errorf("within(%q, %q) = %v", c.dir, c.p, got)
 		}
+	}
+}
+
+// Across filesystems a rename fails with EXDEV and the file is copied.
+// The copy must be whole and in the bin before the original name goes,
+// and another name of the file (a hard link) keeps the original bytes.
+func TestRecycle_AcrossFilesystemsCopiesThenRemoves(t *testing.T) {
+	f := newFixture(t)
+	f.svc.rename = func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+	}
+	file := filepath.Join(f.root, "Heat (1995)", "Heat.mkv")
+	other := filepath.Join(f.root, "Heat (1995)", "Heat other.mkv")
+	write(t, file, "the movie")
+	if err := os.Link(file, other); err != nil {
+		t.Fatal(err)
+	}
+
+	dest, err := f.svc.Recycle(context.Background(), file, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(file) {
+		t.Error("original name still in the library after the copy")
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "the movie" { //nolint:gosec // test file
+		t.Errorf("copy in the bin = %q", got)
+	}
+	if exists(dest + ".prism-tmp") {
+		t.Error("temporary copy left behind")
+	}
+	if got, _ := os.ReadFile(other); string(got) != "the movie" { //nolint:gosec // test file
+		t.Errorf("other name = %q; the copy must not touch it", got)
+	}
+
+	// A copy that cannot be made leaves the original where it is.
+	write(t, file, "again")
+	if err := os.Chmod(filepath.Join(f.bin, "Heat (1995)"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(filepath.Join(f.bin, "Heat (1995)"), 0o755) }() //nolint:gosec // test folder
+	if _, err := f.svc.Recycle(context.Background(), file, f.root); err == nil && os.Geteuid() != 0 {
+		t.Fatal("a failed copy reported success")
+	}
+	if os.Geteuid() != 0 && !exists(file) {
+		t.Error("original removed although the copy failed")
 	}
 }
