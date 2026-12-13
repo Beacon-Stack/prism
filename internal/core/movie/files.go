@@ -84,10 +84,11 @@ func (s *Service) GetFile(ctx context.Context, fileID string) (FileInfo, error) 
 }
 
 // DeleteFile removes the movie_files record identified by fileID.
-// If deleteFromDisk is true, the file at the stored path is also removed from
-// disk (errors are logged but do not fail the operation).
-// After the DB record is removed, if no files remain for the movie, the movie's
-// path is cleared and its status is reset to "wanted".
+// If deleteFromDisk is true, the file at the stored path is removed from
+// disk first; if that fails, the record is kept and the error returned.
+// A file that is already gone is not a failure.
+// After the record is removed, if no files remain for the movie, the
+// movie's path is cleared and its status is reset to "wanted".
 func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk bool) error {
 	row, err := s.q.GetMovieFile(ctx, fileID)
 	if err != nil {
@@ -99,10 +100,7 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 
 	if deleteFromDisk {
 		if removeErr := os.Remove(row.Path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			s.logger.WarnContext(ctx, "failed to delete movie file from disk",
-				slog.String("path", row.Path),
-				slog.Any("error", removeErr),
-			)
+			return fmt.Errorf("removing %s from disk: %w", row.Path, removeErr)
 		}
 	}
 

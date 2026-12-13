@@ -166,3 +166,51 @@ func TestDeleteFile_NotFound(t *testing.T) {
 		t.Errorf("expected ErrFileNotFound, got %v", err)
 	}
 }
+
+// A file that could not be removed from disk keeps its record: dropping
+// it would leave a file on disk that Prism no longer knows of.
+func TestDeleteFile_FromDiskFailureKeepsTheRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove files from a read-only folder")
+	}
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "Heat (1995)")
+	tmpPath := filepath.Join(dir, "movie.mkv")
+	svc, movieID := newFileTestService(t, tmpPath)
+	files, _ := svc.ListFiles(ctx, movieID)
+
+	if err := os.Chmod(dir, 0o555); err != nil { //nolint:gosec // a test folder made read-only
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) }) //nolint:gosec // put back for cleanup
+
+	if err := svc.DeleteFile(ctx, files[0].ID, true); err == nil {
+		t.Fatal("DeleteFile succeeded although the file could not be removed")
+	}
+	if _, err := os.Stat(tmpPath); err != nil {
+		t.Fatalf("file gone: %v", err)
+	}
+	if remaining, _ := svc.ListFiles(ctx, movieID); len(remaining) != 1 {
+		t.Errorf("records after a failed removal = %d; want the record kept", len(remaining))
+	}
+	if m, _ := svc.Get(ctx, movieID); m.Status != "downloaded" {
+		t.Errorf("status = %q; want it unchanged", m.Status)
+	}
+}
+
+// A file already gone from disk is not a failure.
+func TestDeleteFile_FromDiskAlreadyGone(t *testing.T) {
+	ctx := context.Background()
+	tmpPath := filepath.Join(t.TempDir(), "movie.mkv")
+	svc, movieID := newFileTestService(t, tmpPath)
+	files, _ := svc.ListFiles(ctx, movieID)
+	if err := os.Remove(tmpPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteFile(ctx, files[0].ID, true); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	if remaining, _ := svc.ListFiles(ctx, movieID); len(remaining) != 0 {
+		t.Errorf("records = %d; want 0", len(remaining))
+	}
+}
