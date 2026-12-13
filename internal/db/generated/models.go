@@ -312,6 +312,7 @@ type RemovalRequest struct {
 	CreatedAt     string  `json:"createdAt"`
 	ResolvedAt    *string `json:"resolvedAt"`
 	CheckingSince *string `json:"checkingSince"`
+	AlsoPaths     string  `json:"alsoPaths"`
 }
 
 type RemovedFile struct {
@@ -342,6 +343,8 @@ type RemovedFile struct {
 	RestoringSince   *string `json:"restoringSince"`
 	RestoredAt       *string `json:"restoredAt"`
 	LastError        string  `json:"lastError"`
+	AlsoPaths        string  `json:"alsoPaths"`
+	Warning          string  `json:"warning"`
 }
 
 type Setting struct {

@@ -27,14 +27,14 @@ INSERT INTO removed_files (
     id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year,
     quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at,
     requested_by, reason, note, release_link, grab_id, release_title,
-    release_guid, indexer_id, protocol, release_size, client_item_id
+    release_guid, indexer_id, protocol, release_size, client_item_id, also_paths, warning
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?
 )
-RETURNING id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error
+RETURNING id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error, also_paths, warning
 `
 
 type CreateRemovedFileParams struct {
@@ -62,6 +62,8 @@ type CreateRemovedFileParams struct {
 	Protocol         string  `json:"protocol"`
 	ReleaseSize      int64   `json:"releaseSize"`
 	ClientItemID     string  `json:"clientItemId"`
+	AlsoPaths        string  `json:"alsoPaths"`
+	Warning          string  `json:"warning"`
 }
 
 func (q *Queries) CreateRemovedFile(ctx context.Context, arg CreateRemovedFileParams) (RemovedFile, error) {
@@ -90,6 +92,8 @@ func (q *Queries) CreateRemovedFile(ctx context.Context, arg CreateRemovedFilePa
 		arg.Protocol,
 		arg.ReleaseSize,
 		arg.ClientItemID,
+		arg.AlsoPaths,
+		arg.Warning,
 	)
 	var i RemovedFile
 	err := row.Scan(
@@ -120,6 +124,8 @@ func (q *Queries) CreateRemovedFile(ctx context.Context, arg CreateRemovedFilePa
 		&i.RestoringSince,
 		&i.RestoredAt,
 		&i.LastError,
+		&i.AlsoPaths,
+		&i.Warning,
 	)
 	return i, err
 }
@@ -139,21 +145,22 @@ func (q *Queries) FailRestore(ctx context.Context, arg FailRestoreParams) error 
 }
 
 const finishRestore = `-- name: FinishRestore :exec
-UPDATE removed_files SET restoring_since = NULL, restored_at = ?, last_error = '' WHERE id = ?
+UPDATE removed_files SET restoring_since = NULL, restored_at = ?, last_error = '', warning = ? WHERE id = ?
 `
 
 type FinishRestoreParams struct {
 	RestoredAt *string `json:"restoredAt"`
+	Warning    string  `json:"warning"`
 	ID         string  `json:"id"`
 }
 
 func (q *Queries) FinishRestore(ctx context.Context, arg FinishRestoreParams) error {
-	_, err := q.db.ExecContext(ctx, finishRestore, arg.RestoredAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, finishRestore, arg.RestoredAt, arg.Warning, arg.ID)
 	return err
 }
 
 const getRemovedFile = `-- name: GetRemovedFile :one
-SELECT id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error FROM removed_files WHERE id = ?
+SELECT id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error, also_paths, warning FROM removed_files WHERE id = ?
 `
 
 func (q *Queries) GetRemovedFile(ctx context.Context, id string) (RemovedFile, error) {
@@ -187,12 +194,14 @@ func (q *Queries) GetRemovedFile(ctx context.Context, id string) (RemovedFile, e
 		&i.RestoringSince,
 		&i.RestoredAt,
 		&i.LastError,
+		&i.AlsoPaths,
+		&i.Warning,
 	)
 	return i, err
 }
 
 const getRemovedFileByRequest = `-- name: GetRemovedFileByRequest :one
-SELECT id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error FROM removed_files WHERE removal_request_id = ? ORDER BY removed_at DESC LIMIT 1
+SELECT id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error, also_paths, warning FROM removed_files WHERE removal_request_id = ? ORDER BY removed_at DESC LIMIT 1
 `
 
 func (q *Queries) GetRemovedFileByRequest(ctx context.Context, removalRequestID string) (RemovedFile, error) {
@@ -226,12 +235,14 @@ func (q *Queries) GetRemovedFileByRequest(ctx context.Context, removalRequestID 
 		&i.RestoringSince,
 		&i.RestoredAt,
 		&i.LastError,
+		&i.AlsoPaths,
+		&i.Warning,
 	)
 	return i, err
 }
 
 const listRemovedFiles = `-- name: ListRemovedFiles :many
-SELECT id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error FROM removed_files ORDER BY removed_at DESC, id LIMIT ?
+SELECT id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year, quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at, requested_by, reason, note, release_link, grab_id, release_title, release_guid, indexer_id, protocol, release_size, client_item_id, restoring_since, restored_at, last_error, also_paths, warning FROM removed_files ORDER BY removed_at DESC, id LIMIT ?
 `
 
 func (q *Queries) ListRemovedFiles(ctx context.Context, limit int64) ([]RemovedFile, error) {
@@ -271,6 +282,8 @@ func (q *Queries) ListRemovedFiles(ctx context.Context, limit int64) ([]RemovedF
 			&i.RestoringSince,
 			&i.RestoredAt,
 			&i.LastError,
+			&i.AlsoPaths,
+			&i.Warning,
 		); err != nil {
 			return nil, err
 		}

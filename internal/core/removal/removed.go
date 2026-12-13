@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/beacon-stack/prism/internal/core/movie"
@@ -28,21 +30,27 @@ type RemovedFile struct {
 	ID               string
 	RemovalRequestID string
 	Path             string
-	SizeBytes        int64
-	MovieID          string // "" once the movie is deleted from Prism
-	MovieTitle       string
-	MovieYear        int64
-	QualityJSON      string
-	Edition          string
-	BinPath          string
-	RemovedAt        time.Time
-	RequestedBy      string
-	Reason           string
-	Note             string
-	State            string
-	RestoredAt       *time.Time
-	LastError        string
-	Release          Release
+	// AlsoPaths are the other names of the file (hard links) removed with
+	// it; Restore makes them again where it can.
+	AlsoPaths []string
+	// Warning says what could not be done to the other names, on removal
+	// or, once restored, on restore.
+	Warning     string
+	SizeBytes   int64
+	MovieID     string // "" once the movie is deleted from Prism
+	MovieTitle  string
+	MovieYear   int64
+	QualityJSON string
+	Edition     string
+	BinPath     string
+	RemovedAt   time.Time
+	RequestedBy string
+	Reason      string
+	Note        string
+	State       string
+	RestoredAt  *time.Time
+	LastError   string
+	Release     Release
 }
 
 // Release is the release a removed file was downloaded from, as far as
@@ -207,11 +215,39 @@ func (s *Service) restore(ctx context.Context, row dbgen.RemovedFile) {
 		fail("the file could not be recorded again: " + err.Error())
 		return
 	}
-	if err := s.q.FinishRestore(ctx, dbgen.FinishRestoreParams{RestoredAt: ptr(s.stamp()), ID: row.ID}); err != nil {
+	warning := strings.Join(s.relink(ctx, row.Path, decodePaths(row.AlsoPaths)), "; ")
+	if err := s.q.FinishRestore(ctx, dbgen.FinishRestoreParams{RestoredAt: ptr(s.stamp()), Warning: warning, ID: row.ID}); err != nil {
 		s.logger.ErrorContext(ctx, "file put back, but the removal record could not be updated", "id", row.ID, "error", err)
 		return
 	}
 	s.logger.InfoContext(ctx, "removed file put back", "path", row.Path)
+}
+
+// relink makes the other names of a restored file again, as hard links to
+// it. A name that cannot be made is reported, not fatal: the file itself
+// is back.
+func (s *Service) relink(ctx context.Context, path string, also []string) []string {
+	var warnings []string
+	for _, a := range also {
+		if err := s.placeInLibrary(ctx, a); err != nil {
+			warnings = append(warnings, a+" was not made again: "+err.Error())
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(a), 0o755); err != nil { //nolint:gosec // a media folder; others in the group read it
+			warnings = append(warnings, a+" was not made again: "+reasonOf(err))
+			continue
+		}
+		if err := os.Link(path, a); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				warnings = append(warnings, a+" was not made again: a file is already there")
+			} else {
+				warnings = append(warnings, a+" was not made again: "+reasonOf(err))
+			}
+			continue
+		}
+		s.logger.InfoContext(ctx, "other name of a restored file made again", "path", a)
+	}
+	return warnings
 }
 
 func toRemovedFile(row dbgen.RemovedFile) RemovedFile {
@@ -219,6 +255,7 @@ func toRemovedFile(row dbgen.RemovedFile) RemovedFile {
 		ID: row.ID, RemovalRequestID: row.RemovalRequestID, Path: row.Path, SizeBytes: row.SizeBytes,
 		MovieTitle: row.MovieTitle, MovieYear: row.MovieYear, QualityJSON: row.QualityJson, BinPath: row.BinPath,
 		RequestedBy: row.RequestedBy, Reason: row.Reason, Note: row.Note, LastError: row.LastError,
+		AlsoPaths: decodePaths(row.AlsoPaths), Warning: row.Warning,
 		Release: Release{
 			Link: row.ReleaseLink, Title: row.ReleaseTitle, GUID: row.ReleaseGuid, Protocol: row.Protocol,
 			Size: row.ReleaseSize, ClientItemID: row.ClientItemID,

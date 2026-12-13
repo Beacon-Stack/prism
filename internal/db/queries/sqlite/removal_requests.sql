@@ -1,12 +1,12 @@
 -- name: CreateRemovalRequest :one
-INSERT INTO removal_requests (id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO removal_requests (id, path, size_bytes, modified_at_ns, reason, note, keep_path, also_paths, requested_by, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: UpdatePendingRemovalRequest :one
 -- A file marked again: the new request's details replace the old ones.
 UPDATE removal_requests
-SET size_bytes = ?, modified_at_ns = ?, reason = ?, note = ?, keep_path = ?, requested_by = ?, last_error = ''
+SET size_bytes = ?, modified_at_ns = ?, reason = ?, note = ?, keep_path = ?, also_paths = ?, requested_by = ?, last_error = ''
 WHERE id = ? AND status = 'pending' AND checking_since IS NULL
 RETURNING *;
 

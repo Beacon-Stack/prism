@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,9 @@ var (
 	ErrRestored = errors.New("this file was already put back")
 )
 
+// MaxAlsoPaths caps how many other names of a file one request removes.
+const MaxAlsoPaths = 8
+
 // noBin is the refusal when there is nowhere to move a file to.
 const noBin = "no recycle bin folder is set. Set one in Settings > Media Management first: Prism moves removed files there and never deletes them outright"
 
@@ -81,11 +85,14 @@ type Request struct {
 	Reason       string
 	Note         string
 	KeepPath     string
-	RequestedBy  string
-	Status       string // StatusPending, StatusChecking, StatusRemoved or StatusDismissed
-	LastError    string
-	CreatedAt    time.Time
-	ResolvedAt   *time.Time
+	// AlsoPaths are other names of the file (hard links) inside the
+	// libraries, removed with it.
+	AlsoPaths   []string
+	RequestedBy string
+	Status      string // StatusPending, StatusChecking, StatusRemoved or StatusDismissed
+	LastError   string
+	CreatedAt   time.Time
+	ResolvedAt  *time.Time
 
 	// What Prism knows of the file now. OnlyFile is true when it is the
 	// movie's one file: removing it leaves the movie without any.
@@ -94,9 +101,13 @@ type Request struct {
 	MovieTitle  string
 	OnlyFile    bool
 	// LinkCount is how many names the file has on disk (hard links); 0
-	// when it could not be read. Above 1, removing this name frees no
-	// space.
+	// when it could not be read.
 	LinkCount int64
+	// NamesElsewhere is how many of those names the request does not
+	// remove (LinkCount - 1 - len(AlsoPaths), never below 0): usually the
+	// download still being seeded. Above 0, removing the file frees no
+	// space until those names are gone too.
+	NamesElsewhere int64
 	// RemovedFileID is the record of the removed file, once removed.
 	RemovedFileID string
 }
@@ -109,6 +120,7 @@ type NewRequest struct {
 	Reason       string
 	Note         string
 	KeepPath     string
+	AlsoPaths    []string // other names of the file inside the libraries, removed with it
 	RequestedBy  string
 }
 
@@ -187,10 +199,14 @@ func (s *Service) Create(ctx context.Context, in NewRequest) (Request, error) {
 	if _, err := s.tracked(ctx, in.Path, real); err != nil {
 		return Request{}, err
 	}
+	var keepReal string
 	if in.KeepPath != "" {
-		if _, err := s.checkKeep(ctx, in.Path, real, in.KeepPath); err != nil {
+		if keepReal, err = s.checkKeep(ctx, in.Path, real, in.KeepPath); err != nil {
 			return Request{}, err
 		}
+	}
+	if _, err := s.checkAlso(ctx, in.Path, real, keepReal, in.AlsoPaths); err != nil {
+		return Request{}, err
 	}
 
 	if row, err := s.q.GetPendingRemovalRequestByPath(ctx, in.Path); err == nil {
@@ -198,8 +214,8 @@ func (s *Service) Create(ctx context.Context, in NewRequest) (Request, error) {
 	}
 	row, err := s.q.CreateRemovalRequest(ctx, dbgen.CreateRemovalRequestParams{
 		ID: uuid.NewString(), Path: in.Path, SizeBytes: in.SizeBytes, ModifiedAtNs: in.ModifiedAtNs,
-		Reason: in.Reason, Note: in.Note, KeepPath: in.KeepPath, RequestedBy: in.RequestedBy,
-		CreatedAt: s.now().UTC().Format(time.RFC3339),
+		Reason: in.Reason, Note: in.Note, KeepPath: in.KeepPath, AlsoPaths: encodePaths(in.AlsoPaths),
+		RequestedBy: in.RequestedBy, CreatedAt: s.now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		if dbutil.IsUniqueViolation(err) {
@@ -219,7 +235,7 @@ func (s *Service) update(ctx context.Context, row dbgen.RemovalRequest, in NewRe
 	}
 	updated, err := s.q.UpdatePendingRemovalRequest(ctx, dbgen.UpdatePendingRemovalRequestParams{
 		SizeBytes: in.SizeBytes, ModifiedAtNs: in.ModifiedAtNs, Reason: in.Reason, Note: in.Note,
-		KeepPath: in.KeepPath, RequestedBy: in.RequestedBy, ID: row.ID,
+		KeepPath: in.KeepPath, AlsoPaths: encodePaths(in.AlsoPaths), RequestedBy: in.RequestedBy, ID: row.ID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return Request{}, ErrBusy // claimed for removal, or decided, just now
@@ -350,6 +366,14 @@ type target struct {
 	root     string // real path of its library folder
 	keepReal string // real path of the copy kept, when there is one
 	file     dbgen.MovieFile
+	also     []otherName
+}
+
+// otherName is another name of a request's file (a hard link) inside the
+// libraries, removed with it.
+type otherName struct {
+	path string
+	real string
 }
 
 // checked checks everything about a request but the content of an
@@ -375,19 +399,30 @@ func (s *Service) checked(ctx context.Context, row dbgen.RemovalRequest) (target
 			return t, err
 		}
 	}
+	if t.also, err = s.checkAlso(ctx, row.Path, t.real, t.keepReal, decodePaths(row.AlsoPaths)); err != nil {
+		return t, err
+	}
 	if t.root, err = s.rootOf(ctx, t.real); err != nil {
 		return t, refuse("%s", err)
 	}
 	return t, nil
 }
 
-// remove carries out a request: the file goes to the recycle bin, its
-// record is dropped (the movie keeps its status, and is held when this
-// was its last file) and what was removed is recorded.
+// remove carries out a request: the file goes to the recycle bin, then
+// its other names go, its records are dropped (the movie keeps its
+// status, and is held when this was its last file) and what was removed
+// is recorded.
 func (s *Service) remove(ctx context.Context, row dbgen.RemovalRequest) error {
 	t, err := s.checked(ctx, row)
 	if err != nil {
 		return err
+	}
+	// The file as it is now: its other names are removed only while they
+	// are still this file. A move within one filesystem keeps it; a copy
+	// to another leaves it to the other names.
+	orig, err := os.Stat(t.real)
+	if err != nil {
+		return refuse("the file could not be examined: %s", reasonOf(err))
 	}
 	if row.Reason == ReasonDuplicateIdentical {
 		same, err := sameContent(ctx, t.real, t.keepReal)
@@ -415,27 +450,71 @@ func (s *Service) remove(ctx context.Context, row dbgen.RemovalRequest) error {
 		"path", row.Path, "recycled_to", binPath, "requested_by", row.RequestedBy, "reason", row.Reason)
 
 	// The file has moved: from here on nothing is refused, so the request
-	// is closed whatever happens to the records.
-	if err := s.record(ctx, row, t.file, binPath); err != nil {
+	// is closed whatever happens to the other names and the records.
+	removed, warnings := s.removeOtherNames(ctx, t.also, orig)
+	if err := s.record(ctx, row, t.file, binPath, removed, strings.Join(warnings, "; ")); err != nil {
 		s.logger.ErrorContext(ctx, "file moved to the recycle bin, but the record of it could not be stored",
 			"path", row.Path, "recycled_to", binPath, "error", err)
 	}
-	if err := s.files.DeleteFileWith(ctx, t.file.ID, movie.DeleteFileOptions{KeepStatus: true, Hold: true}); err != nil {
+	opts := movie.DeleteFileOptions{KeepStatus: true, Hold: true}
+	if err := s.files.DeleteFileWith(ctx, t.file.ID, opts); err != nil {
 		// The next library scan finds the file missing.
 		s.logger.WarnContext(ctx, "file moved to the recycle bin, but its record could not be dropped",
 			"path", row.Path, "error", err)
 	}
+	for _, p := range removed {
+		mf, err := s.recordOf(ctx, p)
+		if err != nil {
+			continue // most other names have no record
+		}
+		if err := s.files.DeleteFileWith(ctx, mf.ID, opts); err != nil {
+			s.logger.WarnContext(ctx, "other name removed, but its record could not be dropped", "path", p, "error", err)
+		}
+	}
 	return s.resolve(ctx, row.ID, StatusRemoved)
+}
+
+// removeOtherNames removes the other names of a file that is now in the
+// recycle bin. A name that is no longer that file, or cannot be removed,
+// is left and reported. It returns the names removed.
+func (s *Service) removeOtherNames(ctx context.Context, also []otherName, orig os.FileInfo) ([]string, []string) {
+	var removed, warnings []string
+	for _, a := range also {
+		info, err := os.Lstat(a.real)
+		if err != nil || !info.Mode().IsRegular() || !os.SameFile(orig, info) {
+			warnings = append(warnings, a.path+" was left: it is no longer the same file")
+			continue
+		}
+		if err := os.Remove(a.real); err != nil {
+			warnings = append(warnings, a.path+" could not be removed: "+reasonOf(err))
+			continue
+		}
+		s.logger.InfoContext(ctx, "other name of a removed file removed", "path", a.path)
+		removed = append(removed, a.path)
+	}
+	return removed, warnings
+}
+
+// recordOf returns Prism's record of a file by its path or real path.
+func (s *Service) recordOf(ctx context.Context, path string) (dbgen.MovieFile, error) {
+	mf, err := s.q.GetMovieFileByPath(ctx, path)
+	if err == nil {
+		return mf, nil
+	}
+	if real, rerr := filepath.EvalSymlinks(path); rerr == nil && real != path {
+		return s.q.GetMovieFileByPath(ctx, real)
+	}
+	return mf, err
 }
 
 // record stores what was removed, with the release it came from where
 // that can be told.
-func (s *Service) record(ctx context.Context, row dbgen.RemovalRequest, f dbgen.MovieFile, binPath string) error {
+func (s *Service) record(ctx context.Context, row dbgen.RemovalRequest, f dbgen.MovieFile, binPath string, also []string, warning string) error {
 	p := dbgen.CreateRemovedFileParams{
 		ID: uuid.NewString(), RemovalRequestID: row.ID, Path: row.Path, SizeBytes: f.SizeBytes,
 		MovieID: ptr(f.MovieID), QualityJson: f.QualityJson, Edition: f.Edition, MediainfoJson: f.MediainfoJson,
 		ImportedAt: f.ImportedAt, BinPath: binPath, RemovedAt: s.stamp(), RequestedBy: row.RequestedBy,
-		Reason: row.Reason, Note: row.Note,
+		Reason: row.Reason, Note: row.Note, AlsoPaths: encodePaths(also), Warning: warning,
 	}
 	if m, err := s.q.GetMovie(ctx, f.MovieID); err == nil {
 		p.MovieTitle, p.MovieYear = m.Title, m.Year
@@ -549,6 +628,64 @@ func (s *Service) checkKeep(ctx context.Context, path, real, keep string) (strin
 	return keepReal, nil
 }
 
+// checkAlso checks the other names a request removes with its file: each
+// must be a plain file inside a library folder, and the same file as the
+// request's (the same inode, compared on real paths), but not the file's
+// own name, nor the copy to keep.
+func (s *Service) checkAlso(ctx context.Context, path, real, keepReal string, also []string) ([]otherName, error) {
+	if len(also) > MaxAlsoPaths {
+		return nil, refuse("at most %d other names can be removed with a file", MaxAlsoPaths)
+	}
+	if len(also) == 0 {
+		return nil, nil
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return nil, refuse("the file could not be examined: %s", reasonOf(err))
+	}
+	seen := map[string]bool{real: true}
+	out := make([]otherName, 0, len(also))
+	for _, a := range also {
+		if filepath.Clean(a) == filepath.Clean(path) {
+			return nil, refuse("%s is the file itself, not another name of it", a)
+		}
+		aReal, err := s.inLibrary(ctx, a)
+		if err != nil {
+			return nil, refuse("%s cannot be removed with the file: %s", a, err)
+		}
+		if keepReal != "" && aReal == keepReal {
+			return nil, refuse("%s is the copy to keep", a)
+		}
+		if seen[aReal] {
+			return nil, refuse("%s is named twice, or is the file itself reached through a symbolic link", a)
+		}
+		seen[aReal] = true
+		aInfo, err := os.Lstat(aReal)
+		if err != nil {
+			return nil, refuse("%s could not be examined: %s", a, reasonOf(err))
+		}
+		if !os.SameFile(info, aInfo) {
+			return nil, refuse("%s is not another name of the same file (a hard link), so nothing was removed", a)
+		}
+		out = append(out, otherName{path: a, real: aReal})
+	}
+	return out, nil
+}
+
+func encodePaths(paths []string) string {
+	if len(paths) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(paths)
+	return string(b)
+}
+
+func decodePaths(s string) []string {
+	var out []string
+	_ = json.Unmarshal([]byte(s), &out)
+	return out
+}
+
 // inLibrary returns the real path of a plain file that lies inside a
 // library folder, or an error saying why path is not one. The comparison
 // is made on real paths, so a symlink cannot lead out of the library.
@@ -595,7 +732,8 @@ func (s *Service) rootOf(ctx context.Context, real string) (string, error) {
 func (s *Service) describe(ctx context.Context, row dbgen.RemovalRequest) Request {
 	r := Request{
 		ID: row.ID, Path: row.Path, SizeBytes: row.SizeBytes, ModifiedAtNs: row.ModifiedAtNs, Reason: row.Reason,
-		Note: row.Note, KeepPath: row.KeepPath, RequestedBy: row.RequestedBy, Status: row.Status, LastError: row.LastError,
+		Note: row.Note, KeepPath: row.KeepPath, AlsoPaths: decodePaths(row.AlsoPaths), RequestedBy: row.RequestedBy,
+		Status: row.Status, LastError: row.LastError,
 	}
 	if r.Status == StatusPending && row.CheckingSince != nil {
 		r.Status = StatusChecking
@@ -617,6 +755,9 @@ func (s *Service) describe(ctx context.Context, row dbgen.RemovalRequest) Reques
 		return r
 	}
 	r.LinkCount = linkCount(row.Path)
+	if n := r.LinkCount - 1 - int64(len(r.AlsoPaths)); n > 0 {
+		r.NamesElsewhere = n
+	}
 	mf, err := s.q.GetMovieFileByPath(ctx, row.Path)
 	if err != nil {
 		return r

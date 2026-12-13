@@ -89,6 +89,12 @@ func TestIntegration_RemovalRequests(t *testing.T) {
 	if made["link_count"] != float64(1) {
 		t.Errorf("link_count = %v; want 1", made["link_count"])
 	}
+	if also, ok := made["also_paths"].([]any); !ok || len(also) != 0 {
+		t.Errorf("also_paths = %v; want []", made["also_paths"])
+	}
+	if _, ok := made["names_elsewhere"]; ok {
+		t.Errorf("names_elsewhere = %v on a file with one name; want it left out", made["names_elsewhere"])
+	}
 
 	// No recycle bin yet: refused, nothing removed.
 	if rec := do(t, h, http.MethodPost, "/api/v1/removal-requests/"+id+"/remove", nil); rec.Code != http.StatusUnprocessableEntity {

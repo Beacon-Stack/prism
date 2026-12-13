@@ -3,12 +3,12 @@ INSERT INTO removed_files (
     id, removal_request_id, path, size_bytes, movie_id, movie_title, movie_year,
     quality_json, edition, mediainfo_json, imported_at, bin_path, removed_at,
     requested_by, reason, note, release_link, grab_id, release_title,
-    release_guid, indexer_id, protocol, release_size, client_item_id
+    release_guid, indexer_id, protocol, release_size, client_item_id, also_paths, warning
 ) VALUES (
     ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?
 )
 RETURNING *;
 
@@ -25,7 +25,7 @@ UPDATE removed_files SET restoring_since = ?, last_error = ''
 WHERE id = ? AND restored_at IS NULL AND restoring_since IS NULL;
 
 -- name: FinishRestore :exec
-UPDATE removed_files SET restoring_since = NULL, restored_at = ?, last_error = '' WHERE id = ?;
+UPDATE removed_files SET restoring_since = NULL, restored_at = ?, last_error = '', warning = ? WHERE id = ?;
 
 -- name: FailRestore :exec
 UPDATE removed_files SET restoring_since = NULL, last_error = ? WHERE id = ?;

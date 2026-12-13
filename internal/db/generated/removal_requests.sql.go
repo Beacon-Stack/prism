@@ -34,9 +34,9 @@ func (q *Queries) CountPendingRemovalRequests(ctx context.Context) (int64, error
 }
 
 const createRemovalRequest = `-- name: CreateRemovalRequest :one
-INSERT INTO removal_requests (id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since
+INSERT INTO removal_requests (id, path, size_bytes, modified_at_ns, reason, note, keep_path, also_paths, requested_by, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since, also_paths
 `
 
 type CreateRemovalRequestParams struct {
@@ -47,6 +47,7 @@ type CreateRemovalRequestParams struct {
 	Reason       string `json:"reason"`
 	Note         string `json:"note"`
 	KeepPath     string `json:"keepPath"`
+	AlsoPaths    string `json:"alsoPaths"`
 	RequestedBy  string `json:"requestedBy"`
 	CreatedAt    string `json:"createdAt"`
 }
@@ -60,6 +61,7 @@ func (q *Queries) CreateRemovalRequest(ctx context.Context, arg CreateRemovalReq
 		arg.Reason,
 		arg.Note,
 		arg.KeepPath,
+		arg.AlsoPaths,
 		arg.RequestedBy,
 		arg.CreatedAt,
 	)
@@ -78,6 +80,7 @@ func (q *Queries) CreateRemovalRequest(ctx context.Context, arg CreateRemovalReq
 		&i.CreatedAt,
 		&i.ResolvedAt,
 		&i.CheckingSince,
+		&i.AlsoPaths,
 	)
 	return i, err
 }
@@ -97,7 +100,7 @@ func (q *Queries) FailRemovalCheck(ctx context.Context, arg FailRemovalCheckPara
 }
 
 const getPendingRemovalRequestByPath = `-- name: GetPendingRemovalRequestByPath :one
-SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since FROM removal_requests WHERE path = ? AND status = 'pending'
+SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since, also_paths FROM removal_requests WHERE path = ? AND status = 'pending'
 `
 
 func (q *Queries) GetPendingRemovalRequestByPath(ctx context.Context, path string) (RemovalRequest, error) {
@@ -117,12 +120,13 @@ func (q *Queries) GetPendingRemovalRequestByPath(ctx context.Context, path strin
 		&i.CreatedAt,
 		&i.ResolvedAt,
 		&i.CheckingSince,
+		&i.AlsoPaths,
 	)
 	return i, err
 }
 
 const getRemovalRequest = `-- name: GetRemovalRequest :one
-SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since FROM removal_requests WHERE id = ?
+SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since, also_paths FROM removal_requests WHERE id = ?
 `
 
 func (q *Queries) GetRemovalRequest(ctx context.Context, id string) (RemovalRequest, error) {
@@ -142,12 +146,13 @@ func (q *Queries) GetRemovalRequest(ctx context.Context, id string) (RemovalRequ
 		&i.CreatedAt,
 		&i.ResolvedAt,
 		&i.CheckingSince,
+		&i.AlsoPaths,
 	)
 	return i, err
 }
 
 const listRemovalRequestsByStatus = `-- name: ListRemovalRequestsByStatus :many
-SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since FROM removal_requests WHERE status = ? ORDER BY created_at DESC, id LIMIT ?
+SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since, also_paths FROM removal_requests WHERE status = ? ORDER BY created_at DESC, id LIMIT ?
 `
 
 type ListRemovalRequestsByStatusParams struct {
@@ -178,6 +183,7 @@ func (q *Queries) ListRemovalRequestsByStatus(ctx context.Context, arg ListRemov
 			&i.CreatedAt,
 			&i.ResolvedAt,
 			&i.CheckingSince,
+			&i.AlsoPaths,
 		); err != nil {
 			return nil, err
 		}
@@ -247,9 +253,9 @@ func (q *Queries) StartRemovalCheck(ctx context.Context, arg StartRemovalCheckPa
 
 const updatePendingRemovalRequest = `-- name: UpdatePendingRemovalRequest :one
 UPDATE removal_requests
-SET size_bytes = ?, modified_at_ns = ?, reason = ?, note = ?, keep_path = ?, requested_by = ?, last_error = ''
+SET size_bytes = ?, modified_at_ns = ?, reason = ?, note = ?, keep_path = ?, also_paths = ?, requested_by = ?, last_error = ''
 WHERE id = ? AND status = 'pending' AND checking_since IS NULL
-RETURNING id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since
+RETURNING id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since, also_paths
 `
 
 type UpdatePendingRemovalRequestParams struct {
@@ -258,6 +264,7 @@ type UpdatePendingRemovalRequestParams struct {
 	Reason       string `json:"reason"`
 	Note         string `json:"note"`
 	KeepPath     string `json:"keepPath"`
+	AlsoPaths    string `json:"alsoPaths"`
 	RequestedBy  string `json:"requestedBy"`
 	ID           string `json:"id"`
 }
@@ -270,6 +277,7 @@ func (q *Queries) UpdatePendingRemovalRequest(ctx context.Context, arg UpdatePen
 		arg.Reason,
 		arg.Note,
 		arg.KeepPath,
+		arg.AlsoPaths,
 		arg.RequestedBy,
 		arg.ID,
 	)
@@ -288,6 +296,7 @@ func (q *Queries) UpdatePendingRemovalRequest(ctx context.Context, arg UpdatePen
 		&i.CreatedAt,
 		&i.ResolvedAt,
 		&i.CheckingSince,
+		&i.AlsoPaths,
 	)
 	return i, err
 }
