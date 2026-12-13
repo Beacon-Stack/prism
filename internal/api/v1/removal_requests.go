@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -12,21 +13,23 @@ import (
 )
 
 type removalRequestBody struct {
-	ID          string     `json:"id"`
-	Path        string     `json:"path" doc:"The file to remove"`
-	SizeBytes   int64      `json:"size_bytes" doc:"Its size when it was marked"`
-	Reason      string     `json:"reason" enum:"duplicate_title,duplicate_identical,other"`
-	Note        string     `json:"note,omitempty" doc:"What the requester said about it"`
-	KeepPath    string     `json:"keep_path,omitempty" doc:"The copy that is kept, when this one is a duplicate"`
-	RequestedBy string     `json:"requested_by,omitempty" doc:"The app that marked it, such as atlas"`
-	Status      string     `json:"status" enum:"pending,removed,dismissed"`
-	LastError   string     `json:"last_error,omitempty" doc:"Why the last attempt to remove it left it alone"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
-	MovieFileID string     `json:"movie_file_id,omitempty" doc:"Set when Prism tracks the file"`
-	MovieID     string     `json:"movie_id,omitempty"`
-	MovieTitle  string     `json:"movie_title,omitempty"`
-	OnlyFile    bool       `json:"only_file" doc:"It is the movie's one file: removing it leaves the movie without any"`
+	ID            string     `json:"id"`
+	Path          string     `json:"path" doc:"The file to remove"`
+	SizeBytes     int64      `json:"size_bytes" doc:"Its size when it was marked"`
+	Reason        string     `json:"reason" enum:"duplicate_title,duplicate_identical,other"`
+	Note          string     `json:"note,omitempty" doc:"What the requester said about it"`
+	KeepPath      string     `json:"keep_path,omitempty" doc:"The copy that is kept, when this one is a duplicate"`
+	RequestedBy   string     `json:"requested_by,omitempty" doc:"The app that marked it, such as atlas"`
+	Status        string     `json:"status" enum:"pending,checking,removed,dismissed" doc:"checking: a person approved it and the file is being checked and moved to the recycle bin; it ends removed, or pending with last_error"`
+	LastError     string     `json:"last_error,omitempty" doc:"Why the last attempt to remove it left it alone"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ResolvedAt    *time.Time `json:"resolved_at,omitempty"`
+	MovieFileID   string     `json:"movie_file_id,omitempty" doc:"Prism's record of the file, while it has one"`
+	MovieID       string     `json:"movie_id,omitempty"`
+	MovieTitle    string     `json:"movie_title,omitempty"`
+	OnlyFile      bool       `json:"only_file" doc:"It is the movie's one file: removing it leaves the movie without any"`
+	LinkCount     int64      `json:"link_count,omitempty" doc:"How many names the file has on disk (hard links), while it waits; above 1, removing this name frees no space"`
+	RemovedFileID string     `json:"removed_file_id,omitempty" doc:"The record of the removed file, once removed: see /api/v1/removed-files"`
 }
 
 func toRemovalRequestBody(r removal.Request) *removalRequestBody {
@@ -34,18 +37,18 @@ func toRemovalRequestBody(r removal.Request) *removalRequestBody {
 		ID: r.ID, Path: r.Path, SizeBytes: r.SizeBytes, Reason: r.Reason, Note: r.Note, KeepPath: r.KeepPath,
 		RequestedBy: r.RequestedBy, Status: r.Status, LastError: r.LastError, CreatedAt: r.CreatedAt,
 		ResolvedAt: r.ResolvedAt, MovieFileID: r.MovieFileID, MovieID: r.MovieID, MovieTitle: r.MovieTitle,
-		OnlyFile: r.OnlyFile,
+		OnlyFile: r.OnlyFile, LinkCount: r.LinkCount, RemovedFileID: r.RemovedFileID,
 	}
 }
 
 type removalRequestCreateInput struct {
 	Body struct {
-		Path         string `json:"path" doc:"Absolute path of the file, inside one of Prism's library folders"`
+		Path         string `json:"path" doc:"Absolute path of a file Prism tracks, inside one of Prism's library folders"`
 		SizeBytes    int64  `json:"size_bytes" doc:"The file's size; a file of another size is refused"`
 		ModifiedAtNs int64  `json:"modified_at_ns,omitempty" doc:"Its modification time in nanoseconds since 1970; checked when given"`
 		Reason       string `json:"reason,omitempty" enum:"duplicate_title,duplicate_identical,other"`
 		Note         string `json:"note,omitempty" maxLength:"500"`
-		KeepPath     string `json:"keep_path,omitempty" doc:"The copy that is kept. Required for duplicate_identical, where the two are compared in full before one is removed"`
+		KeepPath     string `json:"keep_path,omitempty" doc:"The copy that is kept. Required for duplicate_identical, where the two are compared in full before one is removed. It must be another file, not this one reached through a symbolic link"`
 		RequestedBy  string `json:"requested_by,omitempty" maxLength:"64"`
 	}
 }
@@ -55,7 +58,7 @@ type removalRequestOutput struct {
 }
 
 type removalRequestListInput struct {
-	Status string `query:"status" default:"pending" enum:"pending,removed,dismissed"`
+	Status string `query:"status" default:"pending" enum:"pending,removed,dismissed" doc:"pending includes the ones being checked"`
 }
 
 type removalRequestListOutput struct {
@@ -65,7 +68,7 @@ type removalRequestListOutput struct {
 	}
 }
 
-type removalRequestIDInput struct {
+type removalIDInput struct {
 	ID string `path:"id"`
 }
 
@@ -75,24 +78,25 @@ func removalError(err error, doing string) error {
 	case errors.As(err, &refused):
 		return huma.Error422UnprocessableEntity(refused.Reason)
 	case errors.Is(err, removal.ErrNotFound):
-		return huma.Error404NotFound("removal request not found")
-	case errors.Is(err, removal.ErrNotPending):
-		return huma.Error409Conflict("this request was already decided")
+		return huma.Error404NotFound("not found")
+	case errors.Is(err, removal.ErrNotPending), errors.Is(err, removal.ErrBusy), errors.Is(err, removal.ErrRestored):
+		return huma.Error409Conflict(err.Error())
 	default:
 		return huma.NewError(http.StatusInternalServerError, "failed to "+doing, err)
 	}
 }
 
 // RegisterRemovalRequestRoutes registers the endpoints for files marked
-// for removal. Marking a file removes nothing: POST .../remove does,
-// after a person has looked at it.
+// for removal and the record of removed files. Marking a file removes
+// nothing: POST .../remove does, after a person has looked at it, and
+// then only into the recycle bin.
 func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "create-removal-request",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/removal-requests",
 		Summary:       "Mark a file for removal",
-		Description:   "Puts the file on the list a person reviews. Nothing is removed. Refused with 422 when the file is not inside a library folder or is not the file described. Marking a file that already waits returns the waiting request.",
+		Description:   "Puts the file on the list a person reviews. Nothing is removed. Refused with 422 when Prism does not track the file, it is not inside a library folder or is not the file described. Marking a file that already waits updates the waiting request with these details and returns it; 409 while it is being removed.",
 		Tags:          []string{"Removal requests"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *removalRequestCreateInput) (*removalRequestOutput, error) {
@@ -136,7 +140,7 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 		Path:        "/api/v1/removal-requests/{id}",
 		Summary:     "Get one removal request",
 		Tags:        []string{"Removal requests"},
-	}, func(ctx context.Context, in *removalRequestIDInput) (*removalRequestOutput, error) {
+	}, func(ctx context.Context, in *removalIDInput) (*removalRequestOutput, error) {
 		r, err := svc.Get(ctx, in.ID)
 		if err != nil {
 			return nil, removalError(err, "read the removal request")
@@ -145,19 +149,17 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID: "approve-removal-request",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/removal-requests/{id}/remove",
-		Summary:     "Remove the file a request names",
-		Description: "Deletes the file from disk, and Prism's record of it when it has one. The file is checked again first: it must still be inside a library folder and unchanged, and an identical copy is compared in full with the copy that is kept. 422 says why it was left alone.",
-		Tags:        []string{"Removal requests"},
-	}, func(ctx context.Context, in *removalRequestIDInput) (*removalRequestOutput, error) {
-		if err := svc.Remove(ctx, in.ID); err != nil {
-			return nil, removalError(err, "remove the file")
-		}
-		r, err := svc.Get(ctx, in.ID)
+		OperationID:   "approve-removal-request",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/removal-requests/{id}/remove",
+		Summary:       "Move the file a request names to the recycle bin",
+		Description:   "Checks the file again (inside a library folder, tracked, unchanged), then moves it to the recycle bin and drops Prism's record of it; the movie keeps its status. Refused with 422, saying why, when no recycle bin folder is set or a check fails. Answers 202 with status checking: an identical copy is compared in full and the move runs after the response, and the request ends removed, or pending with last_error. 409 when it was decided or is being removed.",
+		Tags:          []string{"Removal requests"},
+		DefaultStatus: http.StatusAccepted,
+	}, func(ctx context.Context, in *removalIDInput) (*removalRequestOutput, error) {
+		r, err := svc.Approve(ctx, in.ID)
 		if err != nil {
-			return nil, removalError(err, "read the removal request")
+			return nil, removalError(err, "remove the file")
 		}
 		return &removalRequestOutput{Body: toRemovalRequestBody(r)}, nil
 	})
@@ -168,7 +170,7 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 		Path:        "/api/v1/removal-requests/{id}/dismiss",
 		Summary:     "Close a removal request and keep the file",
 		Tags:        []string{"Removal requests"},
-	}, func(ctx context.Context, in *removalRequestIDInput) (*removalRequestOutput, error) {
+	}, func(ctx context.Context, in *removalIDInput) (*removalRequestOutput, error) {
 		if err := svc.Dismiss(ctx, in.ID); err != nil {
 			return nil, removalError(err, "dismiss the request")
 		}
@@ -177,5 +179,121 @@ func RegisterRemovalRequestRoutes(api huma.API, svc *removal.Service) {
 			return nil, removalError(err, "read the removal request")
 		}
 		return &removalRequestOutput{Body: toRemovalRequestBody(r)}, nil
+	})
+
+	registerRemovedFileRoutes(api, svc)
+}
+
+type removedFileReleaseBody struct {
+	Link         string `json:"link" enum:"recorded,guessed" doc:"recorded: the file's import recorded this grab. guessed: the movie's last finished grab before the file was imported; the file may have come from elsewhere"`
+	GrabID       string `json:"grab_id,omitempty"`
+	Title        string `json:"title"`
+	GUID         string `json:"guid,omitempty"`
+	IndexerID    string `json:"indexer_id,omitempty"`
+	Protocol     string `json:"protocol,omitempty"`
+	Size         int64  `json:"size,omitempty" doc:"The release's size as the indexer listed it"`
+	ClientItemID string `json:"client_item_id,omitempty" doc:"The download client's id for it: a torrent's info hash"`
+}
+
+type removedFileBody struct {
+	ID               string                  `json:"id"`
+	RemovalRequestID string                  `json:"removal_request_id,omitempty"`
+	Path             string                  `json:"path" doc:"Where the file was"`
+	SizeBytes        int64                   `json:"size_bytes"`
+	MovieID          string                  `json:"movie_id,omitempty" doc:"Empty once the movie is deleted from Prism"`
+	MovieTitle       string                  `json:"movie_title,omitempty"`
+	MovieYear        int64                   `json:"movie_year,omitempty"`
+	Quality          json.RawMessage         `json:"quality,omitempty" doc:"The file's quality as Prism recorded it"`
+	Edition          string                  `json:"edition,omitempty"`
+	BinPath          string                  `json:"bin_path" doc:"Where it went in the recycle bin"`
+	RemovedAt        time.Time               `json:"removed_at"`
+	RequestedBy      string                  `json:"requested_by,omitempty"`
+	Reason           string                  `json:"reason,omitempty"`
+	Note             string                  `json:"note,omitempty"`
+	State            string                  `json:"state" enum:"in_bin,restoring,restored,gone" doc:"gone: no longer in the recycle bin (cleaned up or emptied); it can only be downloaded again"`
+	RestoredAt       *time.Time              `json:"restored_at,omitempty"`
+	LastError        string                  `json:"last_error,omitempty" doc:"Why the last attempt to put it back failed"`
+	Release          *removedFileReleaseBody `json:"release,omitempty" doc:"The release the file came from, when Prism can tell"`
+}
+
+func toRemovedFileBody(f removal.RemovedFile) *removedFileBody {
+	b := &removedFileBody{
+		ID: f.ID, RemovalRequestID: f.RemovalRequestID, Path: f.Path, SizeBytes: f.SizeBytes, MovieID: f.MovieID,
+		MovieTitle: f.MovieTitle, MovieYear: f.MovieYear, Edition: f.Edition, BinPath: f.BinPath,
+		RemovedAt: f.RemovedAt, RequestedBy: f.RequestedBy, Reason: f.Reason, Note: f.Note, State: f.State,
+		RestoredAt: f.RestoredAt, LastError: f.LastError,
+	}
+	if json.Valid([]byte(f.QualityJSON)) {
+		b.Quality = json.RawMessage(f.QualityJSON)
+	}
+	if f.Release.Link != "" {
+		r := f.Release
+		b.Release = &removedFileReleaseBody{
+			Link: r.Link, GrabID: r.GrabID, Title: r.Title, GUID: r.GUID, IndexerID: r.IndexerID,
+			Protocol: r.Protocol, Size: r.Size, ClientItemID: r.ClientItemID,
+		}
+	}
+	return b
+}
+
+type removedFileOutput struct {
+	Body *removedFileBody
+}
+
+type removedFileListOutput struct {
+	Body struct {
+		Items []*removedFileBody `json:"items"`
+	}
+}
+
+func registerRemovedFileRoutes(api huma.API, svc *removal.Service) {
+	huma.Register(api, huma.Operation{
+		OperationID: "list-removed-files",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/removed-files",
+		Summary:     "List files removed through removal requests",
+		Description: "Newest first. Each says where the file was, where it went in the recycle bin, and the release it came from when Prism can tell.",
+		Tags:        []string{"Removal requests"},
+	}, func(ctx context.Context, _ *struct{}) (*removedFileListOutput, error) {
+		rows, err := svc.ListRemoved(ctx, 0)
+		if err != nil {
+			return nil, removalError(err, "list removed files")
+		}
+		out := &removedFileListOutput{}
+		out.Body.Items = make([]*removedFileBody, 0, len(rows))
+		for _, f := range rows {
+			out.Body.Items = append(out.Body.Items, toRemovedFileBody(f))
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-removed-file",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/removed-files/{id}",
+		Summary:     "Get one removed file",
+		Tags:        []string{"Removal requests"},
+	}, func(ctx context.Context, in *removalIDInput) (*removedFileOutput, error) {
+		f, err := svc.GetRemoved(ctx, in.ID)
+		if err != nil {
+			return nil, removalError(err, "read the removed file")
+		}
+		return &removedFileOutput{Body: toRemovedFileBody(f)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "restore-removed-file",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/removed-files/{id}/restore",
+		Summary:       "Put a removed file back from the recycle bin",
+		Description:   "Moves the file back to where it was and makes Prism's record of it again. Never overwrites: refused with 422 when something is already there, the file is no longer in the bin, or the movie is gone from Prism. Answers 202 with state restoring; the move runs after the response and ends restored, or in_bin with last_error.",
+		Tags:          []string{"Removal requests"},
+		DefaultStatus: http.StatusAccepted,
+	}, func(ctx context.Context, in *removalIDInput) (*removedFileOutput, error) {
+		f, err := svc.Restore(ctx, in.ID)
+		if err != nil {
+			return nil, removalError(err, "put the file back")
+		}
+		return &removedFileOutput{Body: toRemovedFileBody(f)}, nil
 	})
 }

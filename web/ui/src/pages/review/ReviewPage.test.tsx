@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { server } from "@/test/handlers";
 import { renderWithProviders } from "@/test/helpers";
 import { ConfirmProvider } from "@beacon-shared/ConfirmDialog";
-import type { RemovalRequest } from "@/api/removal-requests";
+import type { RemovalRequest, RemovedFile } from "@/api/removal-requests";
 import ReviewIcon from "@/components/ReviewIcon";
 import ReviewPage, { reasonText } from "./ReviewPage";
 
@@ -19,8 +19,45 @@ const request: RemovalRequest = {
   requested_by: "atlas",
   status: "pending",
   created_at: "2026-01-01T00:00:00Z",
+  movie_file_id: "mf1",
+  movie_id: "m1",
+  movie_title: "Heat",
   only_file: false,
 };
+
+const removedFile: RemovedFile = {
+  id: "rf1",
+  path: "/data/movies/Heat.1995.720p/Heat.1995.720p.mkv",
+  size_bytes: 1_500_000_000,
+  movie_id: "m1",
+  movie_title: "Heat",
+  quality: { name: "Bluray-720p" },
+  bin_path: "/data/recycle/Heat.1995.720p/Heat.1995.720p.mkv",
+  removed_at: "2026-01-02T00:00:00Z",
+  requested_by: "atlas",
+  reason: "duplicate_title",
+  state: "in_bin",
+  release: { link: "recorded", title: "Heat.1995.720p.BluRay.x264-GRP" },
+};
+
+function serveRemoved(items: RemovedFile[]) {
+  const calls: string[] = [];
+  server.use(
+    http.get("/api/v1/removed-files", () => HttpResponse.json({ items })),
+    http.post("/api/v1/removed-files/:id/:action", ({ params }) => {
+      calls.push(`${String(params.action)} ${String(params.id)}`);
+      if (params.action === "grab") {
+        return HttpResponse.json({
+          result: "grabbed",
+          same_release: true,
+          release_title: "Heat.1995.720p.BluRay.x264-GRP",
+        });
+      }
+      return HttpResponse.json({ ...items[0], state: "restoring" }, { status: 202 });
+    }),
+  );
+  return calls;
+}
 
 function serve(items: RemovalRequest[]) {
   const calls: string[] = [];
@@ -53,7 +90,7 @@ describe("ReviewPage", () => {
     expect(
       screen.getByText("/data/movies/Heat (1995)/Heat (1995).mkv"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/not tracked by Prism/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Heat" })).toBeInTheDocument();
     expect(screen.getByText("Waiting (1)")).toBeInTheDocument();
   });
 
@@ -97,6 +134,52 @@ describe("ReviewPage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Not removed: the file has changed since it was marked",
     );
+  });
+
+  it("shows a file being checked, with nothing to press", async () => {
+    serve([{ ...request, status: "checking" }]);
+    renderPage();
+    expect(
+      await screen.findByText(/Checking the file and moving it to the recycle bin/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Keep file" })).toBeDisabled();
+  });
+
+  it("lists removed files, and puts one back or downloads it again", async () => {
+    serve([]);
+    const calls = serveRemoved([removedFile]);
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Removed" }));
+    expect(
+      await screen.findByText("Downloaded as Heat.1995.720p.BluRay.x264-GRP"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("/data/recycle/Heat.1995.720p/Heat.1995.720p.mkv"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Restore" }));
+    await user.click(screen.getByRole("button", { name: "Grab again" }));
+    await waitFor(() => expect(calls).toEqual(["restore rf1", "grab rf1"]));
+  });
+
+  it("offers only a new download once a file has left the recycle bin", async () => {
+    serve([]);
+    serveRemoved([
+      {
+        ...removedFile,
+        state: "gone",
+        release: { link: "guessed", title: "Heat.1995.720p.BluRay.x264-GRP" },
+      },
+    ]);
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Removed" }));
+    expect(
+      await screen.findByText(/Probably downloaded as/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/No longer in the recycle bin/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restore" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Grab again" })).toBeInTheDocument();
   });
 
   it("says so when nothing waits", async () => {

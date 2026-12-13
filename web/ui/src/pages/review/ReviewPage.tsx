@@ -6,9 +6,13 @@ import { formatBytes, formatDate } from "@/lib/utils";
 import {
   useApproveRemoval,
   useDismissRemoval,
+  useGrabRemovedFileAgain,
   useRemovalRequests,
+  useRemovedFiles,
+  useRestoreRemovedFile,
   type RemovalRequest,
   type RemovalStatus,
+  type RemovedFile,
 } from "@/api/removal-requests";
 
 const card: CSSProperties = {
@@ -68,14 +72,15 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
   const confirm = useConfirm();
   const approve = useApproveRemoval();
   const dismiss = useDismissRemoval();
-  const busy = approve.isPending || dismiss.isPending;
+  const checking = r.status === "checking";
+  const busy = approve.isPending || dismiss.isPending || checking;
 
   async function onRemove() {
     const ok = await confirm({
       title: `Remove ${fileName(r.path)}?`,
-      message: r.only_file
-        ? "The file is deleted from disk and cannot be brought back. It is this movie's only file."
-        : "The file is deleted from disk and cannot be brought back.",
+      message:
+        "The file is moved to the recycle bin. You can put it back from the Removed list until the bin is cleaned up." +
+        (r.only_file ? " It is this movie's only file." : ""),
       confirmLabel: "Remove file",
     });
     if (ok) approve.mutate(r.id);
@@ -99,17 +104,15 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
       </p>
       <p style={muted}>
         {formatBytes(r.size_bytes)} ·{" "}
-        {r.movie_id ? (
+        {r.movie_id && (
           <>
-            tracked as{" "}
             <Link to={`/movies/${r.movie_id}`} style={{ color: "var(--color-accent)" }}>
-              {r.movie_title || "a movie"}
-            </Link>
+              {r.movie_title || "its movie"}
+            </Link>{" "}
+            ·{" "}
           </>
-        ) : (
-          "not tracked by Prism"
-        )}{" "}
-        · marked {formatDate(r.created_at)}
+        )}
+        marked {formatDate(r.created_at)}
       </p>
       <p style={muted}>{reasonText(r)}</p>
       {r.note && <p style={muted}>{r.note}</p>}
@@ -121,8 +124,7 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
       {r.only_file && r.status === "pending" && (
         <p style={{ ...muted, color: "var(--color-warning)" }}>
           This is the only file of {r.movie_title || "its movie"}. Removing it
-          leaves the movie without a file, and Prism will look for it again if
-          the movie is monitored.
+          leaves the movie without a file. Its status stays as it is.
         </p>
       )}
       {r.last_error && r.status === "pending" && (
@@ -130,8 +132,14 @@ function RequestCard({ request: r }: { request: RemovalRequest }) {
           Not removed: {r.last_error}
         </p>
       )}
+      {checking && (
+        <p role="status" style={muted}>
+          Checking the file and moving it to the recycle bin. A large file can
+          take a few minutes.
+        </p>
+      )}
 
-      {r.status === "pending" ? (
+      {r.status === "pending" || checking ? (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
           <button
             type="button"
@@ -173,16 +181,174 @@ const emptyText: Record<RemovalStatus, string> = {
   dismissed: "No request has been turned down yet.",
 };
 
-export default function ReviewPage() {
-  const [status, setStatus] = useState<RemovalStatus>("pending");
+function stateText(f: RemovedFile): string {
+  switch (f.state) {
+    case "in_bin":
+      return "In the recycle bin";
+    case "restoring":
+      return "Putting it back…";
+    case "restored":
+      return f.restored_at ? `Put back ${formatDate(f.restored_at)}` : "Put back";
+    default:
+      return "No longer in the recycle bin: it was cleaned up or the bin was emptied";
+  }
+}
+
+function RemovedFileCard({ file: f }: { file: RemovedFile }) {
+  const restore = useRestoreRemovedFile();
+  const grab = useGrabRemovedFileAgain();
+  const who = f.requested_by ? capitalize(f.requested_by) : "Another app";
+  const quality = [f.quality?.name, f.edition].filter(Boolean).join(" · ");
+
+  return (
+    <section style={card} aria-label={fileName(f.path)}>
+      <p
+        style={{
+          margin: 0,
+          fontSize: 14,
+          fontWeight: 600,
+          color: "var(--color-text-primary)",
+          overflowWrap: "anywhere",
+        }}
+      >
+        {fileName(f.path)}
+      </p>
+      <p style={{ ...mono, margin: "4px 0 0", color: "var(--color-text-secondary)" }}>
+        {f.path}
+      </p>
+      <p style={muted}>
+        {formatBytes(f.size_bytes)}
+        {quality && ` · ${quality}`} ·{" "}
+        {f.movie_id ? (
+          <Link to={`/movies/${f.movie_id}`} style={{ color: "var(--color-accent)" }}>
+            {f.movie_title || "its movie"}
+          </Link>
+        ) : (
+          `${f.movie_title || "a movie"} (no longer in Prism)`
+        )}{" "}
+        · removed {formatDate(f.removed_at)}
+      </p>
+      <p style={muted}>
+        Asked for by {who}
+        {f.note ? `: ${f.note}` : "."}
+      </p>
+      <p style={muted}>
+        {f.release
+          ? `${f.release.link === "guessed" ? "Probably downloaded" : "Downloaded"} as ${f.release.title}`
+          : "Prism does not know which release this file came from."}
+      </p>
+      <p style={muted}>
+        {stateText(f)}
+        {f.state === "in_bin" && (
+          <>
+            {" "}
+            at <span style={mono}>{f.bin_path}</span>
+          </>
+        )}
+      </p>
+      {f.last_error && f.state === "in_bin" && (
+        <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
+          Not put back: {f.last_error}
+        </p>
+      )}
+      {restore.error && (
+        <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
+          {restore.error.message}
+        </p>
+      )}
+
+      {f.movie_id && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+          {f.state === "in_bin" && (
+            <button
+              type="button"
+              style={button}
+              disabled={restore.isPending}
+              onClick={() => restore.mutate(f.id)}
+            >
+              Restore
+            </button>
+          )}
+          {f.state !== "restored" && f.state !== "restoring" && (
+            <button
+              type="button"
+              style={button}
+              disabled={grab.isPending}
+              title={
+                f.release
+                  ? "Download the same release again, or search for the movie when it is no longer listed"
+                  : "Search for the movie and download the best release"
+              }
+              onClick={() => grab.mutate(f.id)}
+            >
+              {grab.isPending ? "Searching…" : "Grab again"}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RemovedList() {
+  const removed = useRemovedFiles();
+  const items = removed.data?.items ?? [];
+  return (
+    <>
+      {removed.error && (
+        <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
+          {removed.error.message}
+        </p>
+      )}
+      {removed.isLoading && <p style={muted}>Loading…</p>}
+      {removed.data && items.length === 0 && (
+        <div style={{ ...card, padding: 32, textAlign: "center" }}>
+          <p style={{ ...muted, margin: 0 }}>{emptyText.removed}</p>
+        </div>
+      )}
+      {items.map((f) => (
+        <RemovedFileCard key={f.id} file={f} />
+      ))}
+    </>
+  );
+}
+
+function RequestList({ status }: { status: RemovalStatus }) {
   const requests = useRemovalRequests(status);
   const items = requests.data?.items ?? [];
+  return (
+    <>
+      {requests.error && (
+        <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
+          {requests.error instanceof Error
+            ? requests.error.message
+            : "Could not read the list."}
+        </p>
+      )}
+      {requests.isLoading && <p style={muted}>Loading…</p>}
+      {requests.data && items.length === 0 && (
+        <div style={{ ...card, padding: 32, textAlign: "center" }}>
+          <p style={{ ...muted, margin: 0 }}>{emptyText[status]}</p>
+        </div>
+      )}
+      {items.map((r) => (
+        <RequestCard key={r.id} request={r} />
+      ))}
+    </>
+  );
+}
+
+export default function ReviewPage() {
+  const [status, setStatus] = useState<RemovalStatus>("pending");
+  // The waiting count shows on every tab. The Removed tab lists what was
+  // removed rather than the requests.
+  const waiting = useRemovalRequests("pending");
 
   return (
     <div style={{ padding: 24, maxWidth: 900 }}>
       <PageHeader
         title="Review"
-        description="Files another app marked for removal. Nothing is removed until you say so here."
+        description="Files another app marked for removal. Nothing is removed until you say so here, and removed files go to the recycle bin."
       />
       <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
         {tabs.map((t) => (
@@ -201,29 +367,18 @@ export default function ReviewPage() {
             }}
           >
             {t.label}
-            {t.value === "pending" && requests.data && requests.data.pending > 0
-              ? ` (${requests.data.pending})`
+            {t.value === "pending" && waiting.data && waiting.data.pending > 0
+              ? ` (${waiting.data.pending})`
               : ""}
           </button>
         ))}
       </div>
 
-      {requests.error && (
-        <p role="alert" style={{ ...muted, color: "var(--color-danger)" }}>
-          {requests.error instanceof Error
-            ? requests.error.message
-            : "Could not read the list."}
-        </p>
+      {status === "removed" ? (
+        <RemovedList />
+      ) : (
+        <RequestList status={status} />
       )}
-      {requests.isLoading && <p style={muted}>Loading…</p>}
-      {requests.data && items.length === 0 && (
-        <div style={{ ...card, padding: 32, textAlign: "center" }}>
-          <p style={{ ...muted, margin: 0 }}>{emptyText[status]}</p>
-        </div>
-      )}
-      {items.map((r) => (
-        <RequestCard key={r.id} request={r} />
-      ))}
     </div>
   );
 }

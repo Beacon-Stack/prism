@@ -328,22 +328,6 @@ func run() error {
 		return movieSvc.DeleteFile(ctx, fileID, false)
 	})
 	blocklistSvc := blocklist.NewService(queries)
-	// Files another app (Atlas) marks for removal wait here for a person.
-	// Only files inside a library folder are ever accepted or removed.
-	removalSvc := removal.NewService(queries,
-		func(ctx context.Context) ([]string, error) {
-			libs, err := librarySvc.List(ctx)
-			if err != nil {
-				return nil, err
-			}
-			roots := make([]string, 0, len(libs))
-			for _, l := range libs {
-				roots = append(roots, l.RootPath)
-			}
-			return roots, nil
-		},
-		func(ctx context.Context, fileID string) error { return movieSvc.DeleteFile(ctx, fileID, false) },
-		logger)
 	indexerRL := ratelimit.New()
 	indexerSvc := indexer.NewService(queries, registry.Default, bus, indexerRL)
 	// Remember which indexers keep missing across restarts, so the first
@@ -360,6 +344,29 @@ func run() error {
 
 	mmSvc := mediamanagement.NewService(queries)
 	recycleSvc := recyclebin.New(mmSvc, logger)
+	// Files another app (Atlas) marks for removal wait here for a person.
+	// Only tracked files inside a library folder are ever accepted, and an
+	// approved one goes to the recycle bin.
+	removalSvc := removal.NewService(removal.Config{
+		Queries: queries,
+		Roots: func(ctx context.Context) ([]string, error) {
+			libs, err := librarySvc.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			roots := make([]string, 0, len(libs))
+			for _, l := range libs {
+				roots = append(roots, l.RootPath)
+			}
+			return roots, nil
+		},
+		Bin:    recycleSvc,
+		Files:  movieSvc,
+		Logger: logger,
+	})
+	if err := removalSvc.ClearInterrupted(context.Background()); err != nil {
+		logger.Warn("could not reset removals interrupted by a restart", "error", err)
+	}
 	dhSvc := downloadhandling.NewService(queries)
 
 	// MediaInfo scanner

@@ -195,6 +195,49 @@ func (q *Queries) GetIndexerConfig(ctx context.Context, id string) (IndexerConfi
 	return i, err
 }
 
+const getLastCompletedGrabBefore = `-- name: GetLastCompletedGrabBefore :one
+SELECT id, movie_id, indexer_id, release_guid, release_title, release_source, release_resolution, release_codec, release_hdr, protocol, size, download_client_id, client_item_id, grabbed_at, download_status, downloaded_bytes, score_breakdown, release_edition FROM grab_history
+WHERE movie_id = ?1
+  AND download_status = 'completed'
+  AND grabbed_at <= ?2
+ORDER BY grabbed_at DESC
+LIMIT 1
+`
+
+type GetLastCompletedGrabBeforeParams struct {
+	MovieID string `json:"movieId"`
+	Before  string `json:"before"`
+}
+
+// The movie's newest finished download grabbed no later than the given
+// time: the best guess at where a file imported at that time came from,
+// when the import did not record it.
+func (q *Queries) GetLastCompletedGrabBefore(ctx context.Context, arg GetLastCompletedGrabBeforeParams) (GrabHistory, error) {
+	row := q.db.QueryRowContext(ctx, getLastCompletedGrabBefore, arg.MovieID, arg.Before)
+	var i GrabHistory
+	err := row.Scan(
+		&i.ID,
+		&i.MovieID,
+		&i.IndexerID,
+		&i.ReleaseGuid,
+		&i.ReleaseTitle,
+		&i.ReleaseSource,
+		&i.ReleaseResolution,
+		&i.ReleaseCodec,
+		&i.ReleaseHdr,
+		&i.Protocol,
+		&i.Size,
+		&i.DownloadClientID,
+		&i.ClientItemID,
+		&i.GrabbedAt,
+		&i.DownloadStatus,
+		&i.DownloadedBytes,
+		&i.ScoreBreakdown,
+		&i.ReleaseEdition,
+	)
+	return i, err
+}
+
 const getLatestGrabByClientItemID = `-- name: GetLatestGrabByClientItemID :one
 SELECT id, movie_id, indexer_id, release_guid, release_title, release_source, release_resolution, release_codec, release_hdr, protocol, size, download_client_id, client_item_id, grabbed_at, download_status, downloaded_bytes, score_breakdown, release_edition FROM grab_history
 WHERE lower(client_item_id) = lower(?1)

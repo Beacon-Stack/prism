@@ -298,18 +298,49 @@ type RemotePathMapping struct {
 }
 
 type RemovalRequest struct {
-	ID           string  `json:"id"`
-	Path         string  `json:"path"`
-	SizeBytes    int64   `json:"sizeBytes"`
-	ModifiedAtNs int64   `json:"modifiedAtNs"`
-	Reason       string  `json:"reason"`
-	Note         string  `json:"note"`
-	KeepPath     string  `json:"keepPath"`
-	RequestedBy  string  `json:"requestedBy"`
-	Status       string  `json:"status"`
-	LastError    string  `json:"lastError"`
-	CreatedAt    string  `json:"createdAt"`
-	ResolvedAt   *string `json:"resolvedAt"`
+	ID            string  `json:"id"`
+	Path          string  `json:"path"`
+	SizeBytes     int64   `json:"sizeBytes"`
+	ModifiedAtNs  int64   `json:"modifiedAtNs"`
+	Reason        string  `json:"reason"`
+	Note          string  `json:"note"`
+	KeepPath      string  `json:"keepPath"`
+	RequestedBy   string  `json:"requestedBy"`
+	Status        string  `json:"status"`
+	LastError     string  `json:"lastError"`
+	CreatedAt     string  `json:"createdAt"`
+	ResolvedAt    *string `json:"resolvedAt"`
+	CheckingSince *string `json:"checkingSince"`
+}
+
+type RemovedFile struct {
+	ID               string  `json:"id"`
+	RemovalRequestID string  `json:"removalRequestId"`
+	Path             string  `json:"path"`
+	SizeBytes        int64   `json:"sizeBytes"`
+	MovieID          *string `json:"movieId"`
+	MovieTitle       string  `json:"movieTitle"`
+	MovieYear        int64   `json:"movieYear"`
+	QualityJson      string  `json:"qualityJson"`
+	Edition          *string `json:"edition"`
+	MediainfoJson    string  `json:"mediainfoJson"`
+	ImportedAt       string  `json:"importedAt"`
+	BinPath          string  `json:"binPath"`
+	RemovedAt        string  `json:"removedAt"`
+	RequestedBy      string  `json:"requestedBy"`
+	Reason           string  `json:"reason"`
+	Note             string  `json:"note"`
+	ReleaseLink      string  `json:"releaseLink"`
+	GrabID           *string `json:"grabId"`
+	ReleaseTitle     string  `json:"releaseTitle"`
+	ReleaseGuid      string  `json:"releaseGuid"`
+	IndexerID        *string `json:"indexerId"`
+	Protocol         string  `json:"protocol"`
+	ReleaseSize      int64   `json:"releaseSize"`
+	ClientItemID     string  `json:"clientItemId"`
+	RestoringSince   *string `json:"restoringSince"`
+	RestoredAt       *string `json:"restoredAt"`
+	LastError        string  `json:"lastError"`
 }
 
 type Setting struct {

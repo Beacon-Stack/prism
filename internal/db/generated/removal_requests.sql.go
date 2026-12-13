@@ -9,6 +9,19 @@ import (
 	"context"
 )
 
+const clearRemovalChecks = `-- name: ClearRemovalChecks :exec
+UPDATE removal_requests
+SET checking_since = NULL, last_error = 'Prism stopped before this file was removed. Check the file and try again.'
+WHERE checking_since IS NOT NULL
+`
+
+// On startup: a removal that was under way when Prism stopped did not
+// finish, and the request waits again.
+func (q *Queries) ClearRemovalChecks(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, clearRemovalChecks)
+	return err
+}
+
 const countPendingRemovalRequests = `-- name: CountPendingRemovalRequests :one
 SELECT COUNT(*) FROM removal_requests WHERE status = 'pending'
 `
@@ -23,7 +36,7 @@ func (q *Queries) CountPendingRemovalRequests(ctx context.Context) (int64, error
 const createRemovalRequest = `-- name: CreateRemovalRequest :one
 INSERT INTO removal_requests (id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at
+RETURNING id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since
 `
 
 type CreateRemovalRequestParams struct {
@@ -64,12 +77,27 @@ func (q *Queries) CreateRemovalRequest(ctx context.Context, arg CreateRemovalReq
 		&i.LastError,
 		&i.CreatedAt,
 		&i.ResolvedAt,
+		&i.CheckingSince,
 	)
 	return i, err
 }
 
+const failRemovalCheck = `-- name: FailRemovalCheck :exec
+UPDATE removal_requests SET checking_since = NULL, last_error = ? WHERE id = ?
+`
+
+type FailRemovalCheckParams struct {
+	LastError string `json:"lastError"`
+	ID        string `json:"id"`
+}
+
+func (q *Queries) FailRemovalCheck(ctx context.Context, arg FailRemovalCheckParams) error {
+	_, err := q.db.ExecContext(ctx, failRemovalCheck, arg.LastError, arg.ID)
+	return err
+}
+
 const getPendingRemovalRequestByPath = `-- name: GetPendingRemovalRequestByPath :one
-SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at FROM removal_requests WHERE path = ? AND status = 'pending'
+SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since FROM removal_requests WHERE path = ? AND status = 'pending'
 `
 
 func (q *Queries) GetPendingRemovalRequestByPath(ctx context.Context, path string) (RemovalRequest, error) {
@@ -88,12 +116,13 @@ func (q *Queries) GetPendingRemovalRequestByPath(ctx context.Context, path strin
 		&i.LastError,
 		&i.CreatedAt,
 		&i.ResolvedAt,
+		&i.CheckingSince,
 	)
 	return i, err
 }
 
 const getRemovalRequest = `-- name: GetRemovalRequest :one
-SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at FROM removal_requests WHERE id = ?
+SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since FROM removal_requests WHERE id = ?
 `
 
 func (q *Queries) GetRemovalRequest(ctx context.Context, id string) (RemovalRequest, error) {
@@ -112,12 +141,13 @@ func (q *Queries) GetRemovalRequest(ctx context.Context, id string) (RemovalRequ
 		&i.LastError,
 		&i.CreatedAt,
 		&i.ResolvedAt,
+		&i.CheckingSince,
 	)
 	return i, err
 }
 
 const listRemovalRequestsByStatus = `-- name: ListRemovalRequestsByStatus :many
-SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at FROM removal_requests WHERE status = ? ORDER BY created_at DESC, id LIMIT ?
+SELECT id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since FROM removal_requests WHERE status = ? ORDER BY created_at DESC, id LIMIT ?
 `
 
 type ListRemovalRequestsByStatusParams struct {
@@ -147,6 +177,7 @@ func (q *Queries) ListRemovalRequestsByStatus(ctx context.Context, arg ListRemov
 			&i.LastError,
 			&i.CreatedAt,
 			&i.ResolvedAt,
+			&i.CheckingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -161,8 +192,9 @@ func (q *Queries) ListRemovalRequestsByStatus(ctx context.Context, arg ListRemov
 	return items, nil
 }
 
-const resolveRemovalRequest = `-- name: ResolveRemovalRequest :exec
-UPDATE removal_requests SET status = ?, resolved_at = ?, last_error = '' WHERE id = ? AND status = 'pending'
+const resolveRemovalRequest = `-- name: ResolveRemovalRequest :execrows
+UPDATE removal_requests SET status = ?, resolved_at = ?, last_error = '', checking_since = NULL
+WHERE id = ? AND status = 'pending'
 `
 
 type ResolveRemovalRequestParams struct {
@@ -171,9 +203,12 @@ type ResolveRemovalRequestParams struct {
 	ID         string  `json:"id"`
 }
 
-func (q *Queries) ResolveRemovalRequest(ctx context.Context, arg ResolveRemovalRequestParams) error {
-	_, err := q.db.ExecContext(ctx, resolveRemovalRequest, arg.Status, arg.ResolvedAt, arg.ID)
-	return err
+func (q *Queries) ResolveRemovalRequest(ctx context.Context, arg ResolveRemovalRequestParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resolveRemovalRequest, arg.Status, arg.ResolvedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setRemovalRequestError = `-- name: SetRemovalRequestError :exec
@@ -188,4 +223,71 @@ type SetRemovalRequestErrorParams struct {
 func (q *Queries) SetRemovalRequestError(ctx context.Context, arg SetRemovalRequestErrorParams) error {
 	_, err := q.db.ExecContext(ctx, setRemovalRequestError, arg.LastError, arg.ID)
 	return err
+}
+
+const startRemovalCheck = `-- name: StartRemovalCheck :execrows
+UPDATE removal_requests SET checking_since = ?, last_error = ''
+WHERE id = ? AND status = 'pending' AND checking_since IS NULL
+`
+
+type StartRemovalCheckParams struct {
+	CheckingSince *string `json:"checkingSince"`
+	ID            string  `json:"id"`
+}
+
+// Claims a waiting request for removal; 0 rows when it is not waiting or
+// is already being removed.
+func (q *Queries) StartRemovalCheck(ctx context.Context, arg StartRemovalCheckParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, startRemovalCheck, arg.CheckingSince, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updatePendingRemovalRequest = `-- name: UpdatePendingRemovalRequest :one
+UPDATE removal_requests
+SET size_bytes = ?, modified_at_ns = ?, reason = ?, note = ?, keep_path = ?, requested_by = ?, last_error = ''
+WHERE id = ? AND status = 'pending' AND checking_since IS NULL
+RETURNING id, path, size_bytes, modified_at_ns, reason, note, keep_path, requested_by, status, last_error, created_at, resolved_at, checking_since
+`
+
+type UpdatePendingRemovalRequestParams struct {
+	SizeBytes    int64  `json:"sizeBytes"`
+	ModifiedAtNs int64  `json:"modifiedAtNs"`
+	Reason       string `json:"reason"`
+	Note         string `json:"note"`
+	KeepPath     string `json:"keepPath"`
+	RequestedBy  string `json:"requestedBy"`
+	ID           string `json:"id"`
+}
+
+// A file marked again: the new request's details replace the old ones.
+func (q *Queries) UpdatePendingRemovalRequest(ctx context.Context, arg UpdatePendingRemovalRequestParams) (RemovalRequest, error) {
+	row := q.db.QueryRowContext(ctx, updatePendingRemovalRequest,
+		arg.SizeBytes,
+		arg.ModifiedAtNs,
+		arg.Reason,
+		arg.Note,
+		arg.KeepPath,
+		arg.RequestedBy,
+		arg.ID,
+	)
+	var i RemovalRequest
+	err := row.Scan(
+		&i.ID,
+		&i.Path,
+		&i.SizeBytes,
+		&i.ModifiedAtNs,
+		&i.Reason,
+		&i.Note,
+		&i.KeepPath,
+		&i.RequestedBy,
+		&i.Status,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+		&i.CheckingSince,
+	)
+	return i, err
 }

@@ -2,8 +2,10 @@
 // by another Beacon app (Atlas) and decided by a person in Prism.
 //
 // A request never removes anything by itself. It waits until someone
-// approves it, and even then the file goes only if it still lies inside
-// a library folder and is still the file the request described.
+// approves it, and even then the file goes only if Prism tracks it, it
+// still lies inside a library folder and is still the file the request
+// described. An approved file is moved to the recycle bin, never deleted,
+// and a record of it is kept so it can be put back or downloaded again.
 package removal
 
 import (
@@ -17,17 +19,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/beacon-stack/prism/internal/core/dbutil"
+	"github.com/beacon-stack/prism/internal/core/movie"
+	"github.com/beacon-stack/prism/internal/core/recyclebin"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 )
 
-// Statuses of a request.
+// Statuses of a request. StatusChecking is not stored: it is a pending
+// request whose removal is under way.
 const (
 	StatusPending   = "pending"
+	StatusChecking  = "checking"
 	StatusRemoved   = "removed"
 	StatusDismissed = "dismissed"
 )
@@ -40,11 +48,19 @@ const (
 )
 
 var (
-	// ErrNotFound is returned for an unknown request id.
-	ErrNotFound = errors.New("removal request not found")
+	// ErrNotFound is returned for an unknown request or record id.
+	ErrNotFound = errors.New("not found")
 	// ErrNotPending is returned when a request was already decided.
 	ErrNotPending = errors.New("this request was already decided")
+	// ErrBusy is returned while the file of a request or record is being
+	// moved.
+	ErrBusy = errors.New("this file is being moved right now; wait for it to finish")
+	// ErrRestored is returned for a record whose file was already put back.
+	ErrRestored = errors.New("this file was already put back")
 )
+
+// noBin is the refusal when there is nowhere to move a file to.
+const noBin = "no recycle bin folder is set. Set one in Settings > Media Management first: Prism moves removed files there and never deletes them outright"
 
 // RefusedError says why a request was not accepted, or why an approved
 // one was not carried out. Its text is meant for a person.
@@ -66,18 +82,23 @@ type Request struct {
 	Note         string
 	KeepPath     string
 	RequestedBy  string
-	Status       string
+	Status       string // StatusPending, StatusChecking, StatusRemoved or StatusDismissed
 	LastError    string
 	CreatedAt    time.Time
 	ResolvedAt   *time.Time
 
-	// What Prism knows of the file now. MovieFileID is empty for a file
-	// Prism does not track. OnlyFile is true when it is the movie's one
-	// file: removing it leaves the movie without any.
+	// What Prism knows of the file now. OnlyFile is true when it is the
+	// movie's one file: removing it leaves the movie without any.
 	MovieFileID string
 	MovieID     string
 	MovieTitle  string
 	OnlyFile    bool
+	// LinkCount is how many names the file has on disk (hard links); 0
+	// when it could not be read. Above 1, removing this name frees no
+	// space.
+	LinkCount int64
+	// RemovedFileID is the record of the removed file, once removed.
+	RemovedFileID string
 }
 
 // NewRequest is what a requester sends.
@@ -91,26 +112,63 @@ type NewRequest struct {
 	RequestedBy  string
 }
 
+// Bin is the recycle bin.
+type Bin interface {
+	Folder(ctx context.Context) (string, error)
+	Recycle(ctx context.Context, path, libraryRoot string) (string, error)
+	Restore(binPath, dest string) error
+}
+
+// Files drops and remakes Prism's records of movie files.
+type Files interface {
+	DeleteFileWith(ctx context.Context, fileID string, opts movie.DeleteFileOptions) error
+	RestoreFile(ctx context.Context, f movie.RestoredFile) (string, error)
+}
+
+// Config is what the service needs.
+type Config struct {
+	Queries dbgen.Querier
+	// Roots returns the library folders; a file outside all of them is
+	// never accepted, removed or put back.
+	Roots  func(ctx context.Context) ([]string, error)
+	Bin    Bin
+	Files  Files
+	Logger *slog.Logger
+}
+
 // Service stores requests and carries out the approved ones.
 type Service struct {
-	q dbgen.Querier
-	// roots returns the library folders; a file outside all of them is
-	// never accepted or removed.
-	roots func(ctx context.Context) ([]string, error)
-	// forget drops Prism's record of a tracked file once it is gone from
-	// disk, and updates the movie.
-	forget func(ctx context.Context, movieFileID string) error
+	q      dbgen.Querier
+	roots  func(ctx context.Context) ([]string, error)
+	bin    Bin
+	files  Files
 	logger *slog.Logger
 	now    func() time.Time
+	// running counts moves under way, which outlive the request that
+	// started them.
+	running sync.WaitGroup
 }
 
 // NewService builds the service.
-func NewService(q dbgen.Querier, roots func(context.Context) ([]string, error), forget func(context.Context, string) error, logger *slog.Logger) *Service {
-	return &Service{q: q, roots: roots, forget: forget, logger: logger, now: time.Now}
+func NewService(c Config) *Service {
+	logger := c.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &Service{q: c.Queries, roots: c.Roots, bin: c.Bin, files: c.Files, logger: logger, now: time.Now}
 }
 
-// Create accepts a request after checking it. Asking again for a file
-// that already waits returns the waiting request.
+// ClearInterrupted puts back to waiting any removal or restore that was
+// under way when Prism stopped. Call it once at startup.
+func (s *Service) ClearInterrupted(ctx context.Context) error {
+	if err := s.q.ClearRemovalChecks(ctx); err != nil {
+		return err
+	}
+	return s.q.ClearRestores(ctx)
+}
+
+// Create accepts a request after checking it. Marking a file that
+// already waits updates the waiting request with the new details.
 func (s *Service) Create(ctx context.Context, in NewRequest) (Request, error) {
 	switch in.Reason {
 	case "":
@@ -122,20 +180,21 @@ func (s *Service) Create(ctx context.Context, in NewRequest) (Request, error) {
 	if in.Reason == ReasonDuplicateIdentical && in.KeepPath == "" {
 		return Request{}, refuse("an identical copy needs the path of the copy that is kept")
 	}
-	if err := s.check(ctx, in.Path, in.SizeBytes, in.ModifiedAtNs); err != nil {
+	real, err := s.check(ctx, in.Path, in.SizeBytes, in.ModifiedAtNs)
+	if err != nil {
+		return Request{}, err
+	}
+	if _, err := s.tracked(ctx, in.Path, real); err != nil {
 		return Request{}, err
 	}
 	if in.KeepPath != "" {
-		if filepath.Clean(in.KeepPath) == filepath.Clean(in.Path) {
-			return Request{}, refuse("the copy to keep is the file itself")
-		}
-		if _, err := s.inLibrary(ctx, in.KeepPath); err != nil {
-			return Request{}, refuse("the copy to keep: %s", err)
+		if _, err := s.checkKeep(ctx, in.Path, real, in.KeepPath); err != nil {
+			return Request{}, err
 		}
 	}
 
 	if row, err := s.q.GetPendingRemovalRequestByPath(ctx, in.Path); err == nil {
-		return s.describe(ctx, row), nil
+		return s.update(ctx, row, in)
 	}
 	row, err := s.q.CreateRemovalRequest(ctx, dbgen.CreateRemovalRequestParams{
 		ID: uuid.NewString(), Path: in.Path, SizeBytes: in.SizeBytes, ModifiedAtNs: in.ModifiedAtNs,
@@ -145,12 +204,30 @@ func (s *Service) Create(ctx context.Context, in NewRequest) (Request, error) {
 	if err != nil {
 		if dbutil.IsUniqueViolation(err) {
 			if row, err := s.q.GetPendingRemovalRequestByPath(ctx, in.Path); err == nil {
-				return s.describe(ctx, row), nil
+				return s.update(ctx, row, in)
 			}
 		}
 		return Request{}, fmt.Errorf("storing removal request: %w", err)
 	}
 	return s.describe(ctx, row), nil
+}
+
+// update replaces a waiting request's details with a new request's.
+func (s *Service) update(ctx context.Context, row dbgen.RemovalRequest, in NewRequest) (Request, error) {
+	if row.CheckingSince != nil {
+		return Request{}, ErrBusy
+	}
+	updated, err := s.q.UpdatePendingRemovalRequest(ctx, dbgen.UpdatePendingRemovalRequestParams{
+		SizeBytes: in.SizeBytes, ModifiedAtNs: in.ModifiedAtNs, Reason: in.Reason, Note: in.Note,
+		KeepPath: in.KeepPath, RequestedBy: in.RequestedBy, ID: row.ID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Request{}, ErrBusy // claimed for removal, or decided, just now
+	}
+	if err != nil {
+		return Request{}, fmt.Errorf("updating removal request: %w", err)
+	}
+	return s.describe(ctx, updated), nil
 }
 
 // Get returns one request.
@@ -165,7 +242,8 @@ func (s *Service) Get(ctx context.Context, id string) (Request, error) {
 	return s.describe(ctx, row), nil
 }
 
-// List returns the requests with one status, newest first.
+// List returns the requests with one stored status, newest first. Pending
+// includes the ones being removed.
 func (s *Service) List(ctx context.Context, status string, limit int) ([]Request, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
@@ -188,66 +266,211 @@ func (s *Service) CountPending(ctx context.Context) (int64, error) {
 
 // Dismiss closes a request without touching the file.
 func (s *Service) Dismiss(ctx context.Context, id string) error {
-	if _, err := s.pending(ctx, id); err != nil {
-		return err
-	}
-	return s.resolve(ctx, id, StatusDismissed)
-}
-
-// Remove carries out a request: it removes the file from disk and, when
-// Prism tracks it, Prism's record of it. A *RefusedError means the file
-// was left alone, and why; the request stays pending with that reason.
-func (s *Service) Remove(ctx context.Context, id string) error {
 	row, err := s.pending(ctx, id)
 	if err != nil {
 		return err
 	}
-	if err := s.remove(ctx, row); err != nil {
-		var refused *RefusedError
-		if errors.As(err, &refused) {
-			_ = s.q.SetRemovalRequestError(ctx, dbgen.SetRemovalRequestErrorParams{LastError: refused.Reason, ID: id})
-		}
-		return err
+	if row.CheckingSince != nil {
+		return ErrBusy
 	}
-	return s.resolve(ctx, id, StatusRemoved)
+	return s.resolve(ctx, id, StatusDismissed)
 }
 
-func (s *Service) remove(ctx context.Context, row dbgen.RemovalRequest) error {
-	// Everything is checked again now: the request may be days old.
-	if err := s.check(ctx, row.Path, row.SizeBytes, row.ModifiedAtNs); err != nil {
-		return err
+// Approve starts carrying out a request: the file is checked again and
+// moved to the recycle bin. What can be checked quickly is checked
+// before it returns, and a *RefusedError says why the file was left
+// alone. The rest (comparing an identical copy in full, and the move,
+// which copies when the bin is on another filesystem) runs after it
+// returns and does not depend on ctx staying alive; meanwhile the
+// request's status is StatusChecking, and it ends removed, or pending
+// with LastError saying why not.
+func (s *Service) Approve(ctx context.Context, id string) (Request, error) {
+	row, err := s.pending(ctx, id)
+	if err != nil {
+		return Request{}, err
+	}
+	if row.CheckingSince != nil {
+		return Request{}, ErrBusy
+	}
+	if err := s.precheck(ctx, row); err != nil {
+		s.recordRefusal(ctx, id, err)
+		return Request{}, err
+	}
+	n, err := s.q.StartRemovalCheck(ctx, dbgen.StartRemovalCheckParams{CheckingSince: ptr(s.stamp()), ID: id})
+	if err != nil {
+		return Request{}, fmt.Errorf("starting the removal: %w", err)
+	}
+	if n == 0 {
+		return Request{}, ErrBusy
+	}
+	s.running.Add(1)
+	go func() {
+		defer s.running.Done()
+		s.carryOut(context.WithoutCancel(ctx), id)
+	}()
+	return s.Get(ctx, id)
+}
+
+func (s *Service) recordRefusal(ctx context.Context, id string, err error) {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		_ = s.q.SetRemovalRequestError(ctx, dbgen.SetRemovalRequestErrorParams{LastError: refused.Reason, ID: id})
+	}
+}
+
+// carryOut finishes an approved request and records how it ended.
+func (s *Service) carryOut(ctx context.Context, id string) {
+	row, err := s.q.GetRemovalRequest(ctx, id)
+	if err == nil {
+		err = s.remove(ctx, row)
+	}
+	if err == nil {
+		return
+	}
+	reason := err.Error()
+	var refused *RefusedError
+	if !errors.As(err, &refused) {
+		s.logger.ErrorContext(ctx, "removal request failed", "id", id, "error", err)
+		reason = "something went wrong: " + reason
+	}
+	if ferr := s.q.FailRemovalCheck(ctx, dbgen.FailRemovalCheckParams{LastError: reason, ID: id}); ferr != nil {
+		s.logger.ErrorContext(ctx, "could not record why a removal failed", "id", id, "error", ferr)
+	}
+}
+
+// precheck is everything about a request that can be checked quickly.
+func (s *Service) precheck(ctx context.Context, row dbgen.RemovalRequest) error {
+	_, err := s.checked(ctx, row)
+	return err
+}
+
+// target is a request's file as found on disk and in Prism.
+type target struct {
+	real     string // real path of the file
+	root     string // real path of its library folder
+	keepReal string // real path of the copy kept, when there is one
+	file     dbgen.MovieFile
+}
+
+// checked checks everything about a request but the content of an
+// identical copy. The request may be days old, so nothing it says is
+// taken on trust.
+func (s *Service) checked(ctx context.Context, row dbgen.RemovalRequest) (target, error) {
+	var t target
+	folder, err := s.bin.Folder(ctx)
+	if err != nil {
+		return t, err
+	}
+	if folder == "" {
+		return t, refuse("%s", noBin)
+	}
+	if t.real, err = s.check(ctx, row.Path, row.SizeBytes, row.ModifiedAtNs); err != nil {
+		return t, err
+	}
+	if t.file, err = s.tracked(ctx, row.Path, t.real); err != nil {
+		return t, err
 	}
 	if row.KeepPath != "" {
-		keep, err := s.inLibrary(ctx, row.KeepPath)
-		if err != nil {
-			return refuse("the copy to keep is not there any more (%s), so this one was not removed", err)
+		if t.keepReal, err = s.checkKeep(ctx, row.Path, t.real, row.KeepPath); err != nil {
+			return t, err
 		}
-		if row.Reason == ReasonDuplicateIdentical {
-			same, err := sameContent(ctx, row.Path, keep)
-			if err != nil {
-				return refuse("the two files could not be compared: %s", err)
-			}
-			if !same {
-				return refuse("the two files are not identical after all, so nothing was removed")
-			}
+	}
+	if t.root, err = s.rootOf(ctx, t.real); err != nil {
+		return t, refuse("%s", err)
+	}
+	return t, nil
+}
+
+// remove carries out a request: the file goes to the recycle bin, its
+// record is dropped (the movie keeps its status) and what was removed is
+// recorded.
+func (s *Service) remove(ctx context.Context, row dbgen.RemovalRequest) error {
+	t, err := s.checked(ctx, row)
+	if err != nil {
+		return err
+	}
+	if row.Reason == ReasonDuplicateIdentical {
+		same, err := sameContent(ctx, t.real, t.keepReal)
+		if err != nil {
+			return refuse("the two files could not be compared: %s", err)
+		}
+		if !same {
+			return refuse("the two files are not identical after all, so nothing was removed")
+		}
+		// Comparing a large file takes a while; it must still be the
+		// file that was compared.
+		if _, err := s.check(ctx, row.Path, row.SizeBytes, row.ModifiedAtNs); err != nil {
+			return err
 		}
 	}
 
-	tracked, trackErr := s.q.GetMovieFileByPath(ctx, row.Path)
-	if trackErr != nil && !errors.Is(trackErr, sql.ErrNoRows) {
-		return fmt.Errorf("looking up the file: %w", trackErr)
+	binPath, err := s.bin.Recycle(ctx, t.real, t.root)
+	if errors.Is(err, recyclebin.ErrNoBin) {
+		return refuse("%s", noBin)
 	}
-	if err := os.Remove(row.Path); err != nil {
-		return refuse("the file could not be removed: %s", reasonOf(err))
+	if err != nil {
+		return refuse("the file could not be moved to the recycle bin: %s", reasonOf(err))
 	}
-	s.logger.InfoContext(ctx, "file removed on request", "path", row.Path, "requested_by", row.RequestedBy, "reason", row.Reason)
-	if trackErr == nil && s.forget != nil {
-		if err := s.forget(ctx, tracked.ID); err != nil {
-			// The file is gone; the next library scan drops the record.
-			s.logger.WarnContext(ctx, "file removed, but its record could not be dropped", "path", row.Path, "error", err)
+	s.logger.InfoContext(ctx, "file moved to the recycle bin on request",
+		"path", row.Path, "recycled_to", binPath, "requested_by", row.RequestedBy, "reason", row.Reason)
+
+	// The file has moved: from here on nothing is refused, so the request
+	// is closed whatever happens to the records.
+	if err := s.record(ctx, row, t.file, binPath); err != nil {
+		s.logger.ErrorContext(ctx, "file moved to the recycle bin, but the record of it could not be stored",
+			"path", row.Path, "recycled_to", binPath, "error", err)
+	}
+	if err := s.files.DeleteFileWith(ctx, t.file.ID, movie.DeleteFileOptions{KeepStatus: true}); err != nil {
+		// The next library scan finds the file missing.
+		s.logger.WarnContext(ctx, "file moved to the recycle bin, but its record could not be dropped",
+			"path", row.Path, "error", err)
+	}
+	return s.resolve(ctx, row.ID, StatusRemoved)
+}
+
+// record stores what was removed, with the release it came from where
+// that can be told.
+func (s *Service) record(ctx context.Context, row dbgen.RemovalRequest, f dbgen.MovieFile, binPath string) error {
+	p := dbgen.CreateRemovedFileParams{
+		ID: uuid.NewString(), RemovalRequestID: row.ID, Path: row.Path, SizeBytes: f.SizeBytes,
+		MovieID: ptr(f.MovieID), QualityJson: f.QualityJson, Edition: f.Edition, MediainfoJson: f.MediainfoJson,
+		ImportedAt: f.ImportedAt, BinPath: binPath, RemovedAt: s.stamp(), RequestedBy: row.RequestedBy,
+		Reason: row.Reason, Note: row.Note,
+	}
+	if m, err := s.q.GetMovie(ctx, f.MovieID); err == nil {
+		p.MovieTitle, p.MovieYear = m.Title, m.Year
+	}
+	if link, g, ok := s.releaseOf(ctx, f); ok {
+		p.ReleaseLink, p.GrabID = link, ptr(g.ID)
+		p.ReleaseTitle, p.ReleaseGuid, p.IndexerID = g.ReleaseTitle, g.ReleaseGuid, g.IndexerID
+		p.Protocol, p.ReleaseSize = g.Protocol, g.Size
+		p.ClientItemID = dbutil.NullStringValue(g.ClientItemID)
+	}
+	_, err := s.q.CreateRemovedFile(ctx, p)
+	return err
+}
+
+// Release links.
+const (
+	LinkRecorded = "recorded" // the import recorded the grab
+	LinkGuessed  = "guessed"  // the movie's last finished grab before the import
+)
+
+// releaseOf finds the grab a file was downloaded by. Imports record it;
+// for a file imported before they did, or found by a library scan, the
+// movie's last finished grab before the file was imported is taken,
+// which is a guess: the file may have come from somewhere else.
+func (s *Service) releaseOf(ctx context.Context, f dbgen.MovieFile) (string, dbgen.GrabHistory, bool) {
+	if f.GrabID != nil {
+		if g, err := s.q.GetGrabByID(ctx, *f.GrabID); err == nil {
+			return LinkRecorded, g, true
 		}
 	}
-	return nil
+	g, err := s.q.GetLastCompletedGrabBefore(ctx, dbgen.GetLastCompletedGrabBeforeParams{MovieID: f.MovieID, Before: f.ImportedAt})
+	if err != nil {
+		return "", g, false
+	}
+	return LinkGuessed, g, true
 }
 
 func (s *Service) pending(ctx context.Context, id string) (dbgen.RemovalRequest, error) {
@@ -265,28 +488,65 @@ func (s *Service) pending(ctx context.Context, id string) (dbgen.RemovalRequest,
 }
 
 func (s *Service) resolve(ctx context.Context, id, status string) error {
-	at := s.now().UTC().Format(time.RFC3339)
-	if err := s.q.ResolveRemovalRequest(ctx, dbgen.ResolveRemovalRequestParams{Status: status, ResolvedAt: &at, ID: id}); err != nil {
+	n, err := s.q.ResolveRemovalRequest(ctx, dbgen.ResolveRemovalRequestParams{Status: status, ResolvedAt: ptr(s.stamp()), ID: id})
+	if err != nil {
 		return fmt.Errorf("closing removal request: %w", err)
+	}
+	if n == 0 {
+		return ErrNotPending
 	}
 	return nil
 }
 
 // check refuses a path that is not a plain file inside a library folder,
-// or that is no longer the file a request described.
-func (s *Service) check(ctx context.Context, path string, size, mtimeNs int64) error {
+// or that is no longer the file a request described. It returns the
+// file's real path.
+func (s *Service) check(ctx context.Context, path string, size, mtimeNs int64) (string, error) {
 	real, err := s.inLibrary(ctx, path)
 	if err != nil {
-		return refuse("%s", err)
+		return "", refuse("%s", err)
 	}
 	info, err := os.Lstat(real)
 	if err != nil {
-		return refuse("the file could not be examined: %s", reasonOf(err))
+		return "", refuse("the file could not be examined: %s", reasonOf(err))
 	}
 	if info.Size() != size || (mtimeNs != 0 && info.ModTime().UnixNano() != mtimeNs) {
-		return refuse("the file has changed since it was marked")
+		return "", refuse("the file has changed since it was marked")
 	}
-	return nil
+	return real, nil
+}
+
+// tracked returns Prism's record of a file, looked up by the path given
+// and by its real path. Prism removes only files it tracks.
+func (s *Service) tracked(ctx context.Context, path, real string) (dbgen.MovieFile, error) {
+	for _, p := range []string{path, real} {
+		mf, err := s.q.GetMovieFileByPath(ctx, p)
+		if err == nil {
+			return mf, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return mf, fmt.Errorf("looking up the file: %w", err)
+		}
+	}
+	return dbgen.MovieFile{}, refuse("Prism does not track this file, so it does not remove it")
+}
+
+// checkKeep checks the copy that is kept and returns its real path. It
+// must be another file: a path that leads, through a symbolic link, to
+// the file itself would leave no copy at all. Two names of one file
+// (hard links) are allowed: removing one loses nothing.
+func (s *Service) checkKeep(ctx context.Context, path, real, keep string) (string, error) {
+	if filepath.Clean(keep) == filepath.Clean(path) {
+		return "", refuse("the copy to keep is the file itself")
+	}
+	keepReal, err := s.inLibrary(ctx, keep)
+	if err != nil {
+		return "", refuse("the copy to keep is not usable (%s), so this one was not removed", err)
+	}
+	if keepReal == real {
+		return "", refuse("the copy to keep is this same file, reached through a symbolic link, so removing it would leave no copy")
+	}
+	return keepReal, nil
 }
 
 // inLibrary returns the real path of a plain file that lies inside a
@@ -307,6 +567,14 @@ func (s *Service) inLibrary(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the path could not be followed: %s", reasonOf(err))
 	}
+	if _, err := s.rootOf(ctx, real); err != nil {
+		return "", err
+	}
+	return real, nil
+}
+
+// rootOf returns the real path of the library folder a real path lies in.
+func (s *Service) rootOf(ctx context.Context, real string) (string, error) {
 	roots, err := s.roots(ctx)
 	if err != nil {
 		return "", fmt.Errorf("the library folders could not be read: %w", err)
@@ -317,7 +585,7 @@ func (s *Service) inLibrary(ctx context.Context, path string) (string, error) {
 			continue
 		}
 		if strings.HasPrefix(real, realRoot+string(filepath.Separator)) {
-			return real, nil
+			return realRoot, nil
 		}
 	}
 	return "", errors.New("the file is not inside one of Prism's library folders")
@@ -329,12 +597,26 @@ func (s *Service) describe(ctx context.Context, row dbgen.RemovalRequest) Reques
 		ID: row.ID, Path: row.Path, SizeBytes: row.SizeBytes, ModifiedAtNs: row.ModifiedAtNs, Reason: row.Reason,
 		Note: row.Note, KeepPath: row.KeepPath, RequestedBy: row.RequestedBy, Status: row.Status, LastError: row.LastError,
 	}
+	if r.Status == StatusPending && row.CheckingSince != nil {
+		r.Status = StatusChecking
+	}
 	r.CreatedAt, _ = time.Parse(time.RFC3339, row.CreatedAt)
 	if row.ResolvedAt != nil {
 		if t, err := time.Parse(time.RFC3339, *row.ResolvedAt); err == nil {
 			r.ResolvedAt = &t
 		}
 	}
+	if row.Status == StatusRemoved {
+		if rf, err := s.q.GetRemovedFileByRequest(ctx, row.ID); err == nil {
+			r.RemovedFileID = rf.ID
+			if rf.MovieID != nil {
+				r.MovieID = *rf.MovieID
+			}
+			r.MovieTitle = rf.MovieTitle
+		}
+		return r
+	}
+	r.LinkCount = linkCount(row.Path)
 	mf, err := s.q.GetMovieFileByPath(ctx, row.Path)
 	if err != nil {
 		return r
@@ -349,11 +631,31 @@ func (s *Service) describe(ctx context.Context, row dbgen.RemovalRequest) Reques
 	return r
 }
 
+// linkCount returns how many names the file at path has, or 0.
+func linkCount(path string) int64 {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return int64(st.Nlink) //nolint:gosec,unconvert // Nlink is uint16 on darwin, uint64 on linux
+	}
+	return 0
+}
+
+func (s *Service) stamp() string { return s.now().UTC().Format(time.RFC3339) }
+
+func ptr[T any](v T) *T { return &v }
+
 // reasonOf returns a file-system error without the path.
 func reasonOf(err error) string {
 	var pe *os.PathError
 	if errors.As(err, &pe) {
 		return pe.Err.Error()
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err.Error()
 	}
 	return err.Error()
 }
@@ -377,7 +679,9 @@ func sameContent(ctx context.Context, a, b string) (bool, error) {
 		return false, errors.New("could not be examined")
 	}
 	if os.SameFile(ia, ib) {
-		// Two names of one file: removing one frees nothing and loses nothing.
+		// Two names of one file (hard links): removing one frees nothing
+		// and loses nothing. The same name reached through a symlink
+		// never gets here; checkKeep refuses it.
 		return true, nil
 	}
 	if ia.Size() != ib.Size() {

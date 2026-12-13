@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { apiFetch } from "./client";
 
+/** pending includes the ones being checked when listing. */
 export type RemovalStatus = "pending" | "removed" | "dismissed";
 
 /** Mirrors removalRequestBody in internal/api/v1/removal_requests.go. */
@@ -14,17 +16,21 @@ export interface RemovalRequest {
   keep_path?: string;
   /** The app that marked it, such as "atlas". */
   requested_by?: string;
-  status: RemovalStatus;
+  /** checking: approved, and being checked and moved to the recycle bin. */
+  status: RemovalStatus | "checking";
   /** Why the last attempt to remove it left it alone. */
   last_error?: string;
   created_at: string;
   resolved_at?: string;
-  /** Set when Prism tracks the file. */
   movie_file_id?: string;
   movie_id?: string;
   movie_title?: string;
   /** It is the movie's one file. */
   only_file: boolean;
+  /** How many names the file has on disk (hard links). */
+  link_count?: number;
+  /** The record of the removed file, once removed. */
+  removed_file_id?: string;
 }
 
 interface RemovalRequestList {
@@ -38,12 +44,16 @@ export function useRemovalRequests(status: RemovalStatus = "pending") {
     queryKey: ["removal-requests", status],
     queryFn: () =>
       apiFetch<RemovalRequestList>(`/removal-requests?status=${status}`),
-    // Another app adds to this list; look again now and then.
-    refetchInterval: 60_000,
+    // Another app adds to this list; look again now and then, and often
+    // while a file is being removed.
+    refetchInterval: (query) =>
+      query.state.data?.items.some((r) => r.status === "checking")
+        ? 2_000
+        : 60_000,
   });
 }
 
-/** Removes the file from disk. */
+/** Moves the file to the recycle bin. The work goes on after the answer. */
 export function useApproveRemoval() {
   const qc = useQueryClient();
   return useMutation({
@@ -52,7 +62,10 @@ export function useApproveRemoval() {
         method: "POST",
       }),
     // A refusal changes the request too (it records why), so refresh either way.
-    onSettled: () => qc.invalidateQueries({ queryKey: ["removal-requests"] }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["removal-requests"] });
+      qc.invalidateQueries({ queryKey: ["removed-files"] });
+    },
   });
 }
 
@@ -65,5 +78,91 @@ export function useDismissRemoval() {
         method: "POST",
       }),
     onSettled: () => qc.invalidateQueries({ queryKey: ["removal-requests"] }),
+  });
+}
+
+/** Mirrors removedFileBody in internal/api/v1/removal_requests.go. */
+export interface RemovedFile {
+  id: string;
+  removal_request_id?: string;
+  /** Where the file was. */
+  path: string;
+  size_bytes: number;
+  /** Empty once the movie is deleted from Prism. */
+  movie_id?: string;
+  movie_title?: string;
+  movie_year?: number;
+  quality?: { resolution?: string; source?: string; codec?: string; hdr?: string; name?: string };
+  edition?: string;
+  /** Where it went in the recycle bin. */
+  bin_path: string;
+  removed_at: string;
+  requested_by?: string;
+  reason?: string;
+  note?: string;
+  /** gone: no longer in the recycle bin (cleaned up or emptied). */
+  state: "in_bin" | "restoring" | "restored" | "gone";
+  restored_at?: string;
+  /** Why the last attempt to put it back failed. */
+  last_error?: string;
+  release?: {
+    /** guessed: the movie's last finished download before the file arrived. */
+    link: "recorded" | "guessed";
+    grab_id?: string;
+    title: string;
+    guid?: string;
+    indexer_id?: string;
+    protocol?: string;
+    size?: number;
+    client_item_id?: string;
+  };
+}
+
+export function useRemovedFiles(enabled = true) {
+  return useQuery({
+    queryKey: ["removed-files"],
+    queryFn: () => apiFetch<{ items: RemovedFile[] }>("/removed-files"),
+    enabled,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((f) => f.state === "restoring")
+        ? 2_000
+        : false,
+  });
+}
+
+/** Moves a removed file back from the recycle bin. */
+export function useRestoreRemovedFile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<RemovedFile>(`/removed-files/${id}/restore`, { method: "POST" }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["removed-files"] }),
+  });
+}
+
+interface RegrabResult {
+  result: "grabbed" | "no_match" | "skipped";
+  same_release: boolean;
+  release_title?: string;
+  reason?: string;
+}
+
+/** Downloads a removed file again. */
+export function useGrabRemovedFileAgain() {
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<RegrabResult>(`/removed-files/${id}/grab`, { method: "POST" }),
+    onSuccess: (r) => {
+      if (r.result === "grabbed") {
+        toast.success(
+          r.same_release
+            ? `Downloading the same release again: ${r.release_title}`
+            : `Downloading ${r.release_title}`,
+        );
+      } else {
+        toast.info(r.reason || "Nothing was downloaded");
+      }
+    },
+    onError: (err) => toast.error((err as Error).message),
   });
 }

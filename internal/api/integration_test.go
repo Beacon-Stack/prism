@@ -139,8 +139,12 @@ func newIntegrationRouterFromDB(t *testing.T, q *dbgen.Queries, sqlDBs ...*sql.D
 	queueSvc := queue.NewService(q, dlSvc, bus, logger)
 	healthSvc := health.NewService(libSvc, dlSvc, idxSvc, logger)
 	blockSvc := blocklist.NewService(q)
-	removalSvc := removal.NewService(q,
-		func(ctx context.Context) ([]string, error) {
+	statsSvc := stats.NewService(q, movieSvc)
+	mmSvc := mediamanagement.NewService(q)
+	recycleSvc := recyclebin.New(mmSvc, logger)
+	removalSvc := removal.NewService(removal.Config{
+		Queries: q,
+		Roots: func(ctx context.Context) ([]string, error) {
 			libs, err := libSvc.List(ctx)
 			roots := make([]string, 0, len(libs))
 			for _, l := range libs {
@@ -148,11 +152,10 @@ func newIntegrationRouterFromDB(t *testing.T, q *dbgen.Queries, sqlDBs ...*sql.D
 			}
 			return roots, err
 		},
-		func(ctx context.Context, fileID string) error { return movieSvc.DeleteFile(ctx, fileID, false) },
-		logger)
-	statsSvc := stats.NewService(q, movieSvc)
-	mmSvc := mediamanagement.NewService(q)
-	recycleSvc := recyclebin.New(mmSvc, logger)
+		Bin:    recycleSvc,
+		Files:  movieSvc,
+		Logger: logger,
+	})
 	dhSvc := downloadhandling.NewService(q)
 	msSvc := mediaserver.NewService(q, reg)
 	tagSvc := tag.NewService(q)
