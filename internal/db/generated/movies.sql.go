@@ -79,7 +79,7 @@ INSERT INTO movies (
     ?, ?, ?,
     ?, ?
 )
-RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id
+RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since
 `
 
 type CreateMovieParams struct {
@@ -155,6 +155,7 @@ func (q *Queries) CreateMovie(ctx context.Context, arg CreateMovieParams) (Movie
 		&i.ReleaseDate,
 		&i.PreferredEdition,
 		&i.RowID,
+		&i.HeldSince,
 	)
 	return i, err
 }
@@ -162,12 +163,12 @@ func (q *Queries) CreateMovie(ctx context.Context, arg CreateMovieParams) (Movie
 const createMovieFile = `-- name: CreateMovieFile :one
 INSERT INTO movie_files (
     id, movie_id, path, size_bytes, quality_json,
-    edition, imported_at, indexed_at
+    edition, imported_at, indexed_at, grab_id
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?
+    ?, ?, ?, ?
 )
-RETURNING id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at
+RETURNING id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id
 `
 
 type CreateMovieFileParams struct {
@@ -179,6 +180,7 @@ type CreateMovieFileParams struct {
 	Edition     *string `json:"edition"`
 	ImportedAt  string  `json:"importedAt"`
 	IndexedAt   string  `json:"indexedAt"`
+	GrabID      *string `json:"grabId"`
 }
 
 func (q *Queries) CreateMovieFile(ctx context.Context, arg CreateMovieFileParams) (MovieFile, error) {
@@ -191,6 +193,7 @@ func (q *Queries) CreateMovieFile(ctx context.Context, arg CreateMovieFileParams
 		arg.Edition,
 		arg.ImportedAt,
 		arg.IndexedAt,
+		arg.GrabID,
 	)
 	var i MovieFile
 	err := row.Scan(
@@ -204,6 +207,7 @@ func (q *Queries) CreateMovieFile(ctx context.Context, arg CreateMovieFileParams
 		&i.IndexedAt,
 		&i.MediainfoJson,
 		&i.MediainfoScannedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
@@ -226,8 +230,53 @@ func (q *Queries) DeleteMovieFile(ctx context.Context, id string) error {
 	return err
 }
 
+const endMovieHold = `-- name: EndMovieHold :exec
+UPDATE movies SET held_since = NULL WHERE id = ?
+`
+
+func (q *Queries) EndMovieHold(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, endMovieHold, id)
+	return err
+}
+
+const endMovieHoldReturning = `-- name: EndMovieHoldReturning :one
+UPDATE movies SET held_since = NULL WHERE id = ? RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since
+`
+
+func (q *Queries) EndMovieHoldReturning(ctx context.Context, id string) (Movie, error) {
+	row := q.db.QueryRowContext(ctx, endMovieHoldReturning, id)
+	var i Movie
+	err := row.Scan(
+		&i.ID,
+		&i.TmdbID,
+		&i.ImdbID,
+		&i.Title,
+		&i.OriginalTitle,
+		&i.Year,
+		&i.Overview,
+		&i.RuntimeMinutes,
+		&i.GenresJson,
+		&i.PosterUrl,
+		&i.FanartUrl,
+		&i.Status,
+		&i.Monitored,
+		&i.LibraryID,
+		&i.QualityProfileID,
+		&i.Path,
+		&i.AddedAt,
+		&i.UpdatedAt,
+		&i.MetadataRefreshedAt,
+		&i.MinimumAvailability,
+		&i.ReleaseDate,
+		&i.PreferredEdition,
+		&i.RowID,
+		&i.HeldSince,
+	)
+	return i, err
+}
+
 const getMovie = `-- name: GetMovie :one
-SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id FROM movies WHERE id = ?
+SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since FROM movies WHERE id = ?
 `
 
 func (q *Queries) GetMovie(ctx context.Context, id string) (Movie, error) {
@@ -257,12 +306,13 @@ func (q *Queries) GetMovie(ctx context.Context, id string) (Movie, error) {
 		&i.ReleaseDate,
 		&i.PreferredEdition,
 		&i.RowID,
+		&i.HeldSince,
 	)
 	return i, err
 }
 
 const getMovieByTMDBID = `-- name: GetMovieByTMDBID :one
-SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id FROM movies WHERE tmdb_id = ?
+SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since FROM movies WHERE tmdb_id = ?
 `
 
 func (q *Queries) GetMovieByTMDBID(ctx context.Context, tmdbID int64) (Movie, error) {
@@ -292,12 +342,13 @@ func (q *Queries) GetMovieByTMDBID(ctx context.Context, tmdbID int64) (Movie, er
 		&i.ReleaseDate,
 		&i.PreferredEdition,
 		&i.RowID,
+		&i.HeldSince,
 	)
 	return i, err
 }
 
 const getMovieFile = `-- name: GetMovieFile :one
-SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at FROM movie_files WHERE id = ?
+SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id FROM movie_files WHERE id = ?
 `
 
 func (q *Queries) GetMovieFile(ctx context.Context, id string) (MovieFile, error) {
@@ -314,12 +365,13 @@ func (q *Queries) GetMovieFile(ctx context.Context, id string) (MovieFile, error
 		&i.IndexedAt,
 		&i.MediainfoJson,
 		&i.MediainfoScannedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
 
 const getMovieFileByPath = `-- name: GetMovieFileByPath :one
-SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at FROM movie_files WHERE path = ?
+SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id FROM movie_files WHERE path = ?
 `
 
 func (q *Queries) GetMovieFileByPath(ctx context.Context, path string) (MovieFile, error) {
@@ -336,8 +388,23 @@ func (q *Queries) GetMovieFileByPath(ctx context.Context, path string) (MovieFil
 		&i.IndexedAt,
 		&i.MediainfoJson,
 		&i.MediainfoScannedAt,
+		&i.GrabID,
 	)
 	return i, err
+}
+
+const holdMovie = `-- name: HoldMovie :exec
+UPDATE movies SET held_since = ? WHERE id = ?
+`
+
+type HoldMovieParams struct {
+	HeldSince *string `json:"heldSince"`
+	ID        string  `json:"id"`
+}
+
+func (q *Queries) HoldMovie(ctx context.Context, arg HoldMovieParams) error {
+	_, err := q.db.ExecContext(ctx, holdMovie, arg.HeldSince, arg.ID)
+	return err
 }
 
 const listAllTMDBIDs = `-- name: ListAllTMDBIDs :many
@@ -368,7 +435,7 @@ func (q *Queries) ListAllTMDBIDs(ctx context.Context) ([]int64, error) {
 }
 
 const listMonitoredMovies = `-- name: ListMonitoredMovies :many
-SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id FROM movies
+SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since FROM movies
 WHERE monitored = TRUE
 ORDER BY title ASC
 `
@@ -406,6 +473,7 @@ func (q *Queries) ListMonitoredMovies(ctx context.Context) ([]Movie, error) {
 			&i.ReleaseDate,
 			&i.PreferredEdition,
 			&i.RowID,
+			&i.HeldSince,
 		); err != nil {
 			return nil, err
 		}
@@ -421,7 +489,7 @@ func (q *Queries) ListMonitoredMovies(ctx context.Context) ([]Movie, error) {
 }
 
 const listMonitoredMoviesWithFiles = `-- name: ListMonitoredMoviesWithFiles :many
-SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.original_title, m.year, m.overview, m.runtime_minutes, m.genres_json, m.poster_url, m.fanart_url, m.status, m.monitored, m.library_id, m.quality_profile_id, m.path, m.added_at, m.updated_at, m.metadata_refreshed_at, m.minimum_availability, m.release_date, m.preferred_edition, m.row_id, mf.quality_json, qp.cutoff_json
+SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.original_title, m.year, m.overview, m.runtime_minutes, m.genres_json, m.poster_url, m.fanart_url, m.status, m.monitored, m.library_id, m.quality_profile_id, m.path, m.added_at, m.updated_at, m.metadata_refreshed_at, m.minimum_availability, m.release_date, m.preferred_edition, m.row_id, m.held_since, mf.quality_json, qp.cutoff_json
 FROM movies m
 JOIN movie_files mf ON mf.movie_id = m.id
 JOIN quality_profiles qp ON qp.id = m.quality_profile_id
@@ -453,6 +521,7 @@ type ListMonitoredMoviesWithFilesRow struct {
 	ReleaseDate         string  `json:"releaseDate"`
 	PreferredEdition    *string `json:"preferredEdition"`
 	RowID               int64   `json:"rowId"`
+	HeldSince           *string `json:"heldSince"`
 	QualityJson         string  `json:"qualityJson"`
 	CutoffJson          string  `json:"cutoffJson"`
 }
@@ -490,6 +559,7 @@ func (q *Queries) ListMonitoredMoviesWithFiles(ctx context.Context) ([]ListMonit
 			&i.ReleaseDate,
 			&i.PreferredEdition,
 			&i.RowID,
+			&i.HeldSince,
 			&i.QualityJson,
 			&i.CutoffJson,
 		); err != nil {
@@ -507,7 +577,7 @@ func (q *Queries) ListMonitoredMoviesWithFiles(ctx context.Context) ([]ListMonit
 }
 
 const listMonitoredMoviesWithoutFile = `-- name: ListMonitoredMoviesWithoutFile :many
-SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.original_title, m.year, m.overview, m.runtime_minutes, m.genres_json, m.poster_url, m.fanart_url, m.status, m.monitored, m.library_id, m.quality_profile_id, m.path, m.added_at, m.updated_at, m.metadata_refreshed_at, m.minimum_availability, m.release_date, m.preferred_edition, m.row_id
+SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.original_title, m.year, m.overview, m.runtime_minutes, m.genres_json, m.poster_url, m.fanart_url, m.status, m.monitored, m.library_id, m.quality_profile_id, m.path, m.added_at, m.updated_at, m.metadata_refreshed_at, m.minimum_availability, m.release_date, m.preferred_edition, m.row_id, m.held_since
 FROM movies m
 LEFT JOIN movie_files mf ON mf.movie_id = m.id
 WHERE m.monitored = TRUE
@@ -554,6 +624,7 @@ func (q *Queries) ListMonitoredMoviesWithoutFile(ctx context.Context, arg ListMo
 			&i.ReleaseDate,
 			&i.PreferredEdition,
 			&i.RowID,
+			&i.HeldSince,
 		); err != nil {
 			return nil, err
 		}
@@ -569,7 +640,7 @@ func (q *Queries) ListMonitoredMoviesWithoutFile(ctx context.Context, arg ListMo
 }
 
 const listMovieFiles = `-- name: ListMovieFiles :many
-SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at FROM movie_files WHERE movie_id = ? ORDER BY imported_at DESC
+SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id FROM movie_files WHERE movie_id = ? ORDER BY imported_at DESC
 `
 
 func (q *Queries) ListMovieFiles(ctx context.Context, movieID string) ([]MovieFile, error) {
@@ -592,6 +663,7 @@ func (q *Queries) ListMovieFiles(ctx context.Context, movieID string) ([]MovieFi
 			&i.IndexedAt,
 			&i.MediainfoJson,
 			&i.MediainfoScannedAt,
+			&i.GrabID,
 		); err != nil {
 			return nil, err
 		}
@@ -607,7 +679,7 @@ func (q *Queries) ListMovieFiles(ctx context.Context, movieID string) ([]MovieFi
 }
 
 const listMovieFilesByLibrary = `-- name: ListMovieFilesByLibrary :many
-SELECT mf.id, mf.movie_id, mf.path, mf.size_bytes, mf.quality_json, mf.edition, mf.imported_at, mf.indexed_at, mf.mediainfo_json, mf.mediainfo_scanned_at
+SELECT mf.id, mf.movie_id, mf.path, mf.size_bytes, mf.quality_json, mf.edition, mf.imported_at, mf.indexed_at, mf.mediainfo_json, mf.mediainfo_scanned_at, mf.grab_id
 FROM movie_files mf
 JOIN movies m ON m.id = mf.movie_id
 WHERE m.library_id = ?
@@ -634,6 +706,7 @@ func (q *Queries) ListMovieFilesByLibrary(ctx context.Context, libraryID string)
 			&i.IndexedAt,
 			&i.MediainfoJson,
 			&i.MediainfoScannedAt,
+			&i.GrabID,
 		); err != nil {
 			return nil, err
 		}
@@ -762,7 +835,7 @@ func (q *Queries) ListMovieSummaries(ctx context.Context) ([]ListMovieSummariesR
 }
 
 const listMovies = `-- name: ListMovies :many
-SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id FROM movies
+SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since FROM movies
 ORDER BY title ASC
 LIMIT ? OFFSET ?
 `
@@ -805,6 +878,7 @@ func (q *Queries) ListMovies(ctx context.Context, arg ListMoviesParams) ([]Movie
 			&i.ReleaseDate,
 			&i.PreferredEdition,
 			&i.RowID,
+			&i.HeldSince,
 		); err != nil {
 			return nil, err
 		}
@@ -820,7 +894,7 @@ func (q *Queries) ListMovies(ctx context.Context, arg ListMoviesParams) ([]Movie
 }
 
 const listMoviesByLibrary = `-- name: ListMoviesByLibrary :many
-SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id FROM movies
+SELECT id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since FROM movies
 WHERE library_id = ?
 ORDER BY title ASC
 LIMIT ? OFFSET ?
@@ -865,6 +939,7 @@ func (q *Queries) ListMoviesByLibrary(ctx context.Context, arg ListMoviesByLibra
 			&i.ReleaseDate,
 			&i.PreferredEdition,
 			&i.RowID,
+			&i.HeldSince,
 		); err != nil {
 			return nil, err
 		}
@@ -983,7 +1058,7 @@ UPDATE movies SET
     release_date         = ?,
     updated_at           = ?
 WHERE id = ?
-RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id
+RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since
 `
 
 type UpdateMovieParams struct {
@@ -1049,6 +1124,7 @@ func (q *Queries) UpdateMovie(ctx context.Context, arg UpdateMovieParams) (Movie
 		&i.ReleaseDate,
 		&i.PreferredEdition,
 		&i.RowID,
+		&i.HeldSince,
 	)
 	return i, err
 }
@@ -1129,7 +1205,7 @@ func (q *Queries) UpdateMovieMetadataRefreshed(ctx context.Context, arg UpdateMo
 }
 
 const updateMoviePath = `-- name: UpdateMoviePath :one
-UPDATE movies SET path = ?, updated_at = ? WHERE id = ? RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id
+UPDATE movies SET path = ?, updated_at = ? WHERE id = ? RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since
 `
 
 type UpdateMoviePathParams struct {
@@ -1165,6 +1241,7 @@ func (q *Queries) UpdateMoviePath(ctx context.Context, arg UpdateMoviePathParams
 		&i.ReleaseDate,
 		&i.PreferredEdition,
 		&i.RowID,
+		&i.HeldSince,
 	)
 	return i, err
 }
@@ -1185,7 +1262,7 @@ func (q *Queries) UpdateMoviePreferredEdition(ctx context.Context, arg UpdateMov
 }
 
 const updateMovieStatus = `-- name: UpdateMovieStatus :one
-UPDATE movies SET status = ?, updated_at = ? WHERE id = ? RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id
+UPDATE movies SET status = ?, updated_at = ? WHERE id = ? RETURNING id, tmdb_id, imdb_id, title, original_title, year, overview, runtime_minutes, genres_json, poster_url, fanart_url, status, monitored, library_id, quality_profile_id, path, added_at, updated_at, metadata_refreshed_at, minimum_availability, release_date, preferred_edition, row_id, held_since
 `
 
 type UpdateMovieStatusParams struct {
@@ -1221,6 +1298,7 @@ func (q *Queries) UpdateMovieStatus(ctx context.Context, arg UpdateMovieStatusPa
 		&i.ReleaseDate,
 		&i.PreferredEdition,
 		&i.RowID,
+		&i.HeldSince,
 	)
 	return i, err
 }

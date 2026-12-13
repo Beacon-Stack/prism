@@ -84,11 +84,32 @@ func (s *Service) GetFile(ctx context.Context, fileID string) (FileInfo, error) 
 }
 
 // DeleteFile removes the movie_files record identified by fileID.
-// If deleteFromDisk is true, the file at the stored path is also removed from
-// disk (errors are logged but do not fail the operation).
-// After the DB record is removed, if no files remain for the movie, the movie's
-// path is cleared and its status is reset to "wanted".
+// If deleteFromDisk is true, the file at the stored path is removed from
+// disk first; if that fails, the record is kept and the error returned.
+// After the record is removed, if no files remain for the movie, the
+// movie's path is cleared and its status is reset to "wanted".
 func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk bool) error {
+	return s.DeleteFileWith(ctx, fileID, DeleteFileOptions{FromDisk: deleteFromDisk})
+}
+
+// DeleteFileOptions says what DeleteFileWith does besides removing the
+// file's record.
+type DeleteFileOptions struct {
+	// FromDisk removes the file from disk first. A file that is already
+	// gone is fine; any other failure keeps the record and is returned.
+	FromDisk bool
+	// KeepStatus leaves the movie's status as it is when its last file
+	// goes. Without it the movie is set back to "wanted", which makes
+	// Prism look for it again.
+	KeepStatus bool
+	// Hold holds the movie when its last file goes: nothing automatic
+	// fetches it again until a person asks (see EndHold).
+	Hold bool
+}
+
+// DeleteFileWith removes the movie_files record identified by fileID, as
+// opts says. When no files remain for the movie, its path is cleared.
+func (s *Service) DeleteFileWith(ctx context.Context, fileID string, opts DeleteFileOptions) error {
 	row, err := s.q.GetMovieFile(ctx, fileID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -97,12 +118,9 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 		return fmt.Errorf("fetching movie file %q: %w", fileID, err)
 	}
 
-	if deleteFromDisk {
+	if opts.FromDisk {
 		if removeErr := os.Remove(row.Path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			s.logger.WarnContext(ctx, "failed to delete movie file from disk",
-				slog.String("path", row.Path),
-				slog.Any("error", removeErr),
-			)
+			return fmt.Errorf("removing %s from disk: %w", row.Path, removeErr)
 		}
 	}
 
@@ -124,12 +142,19 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 			}); err != nil {
 				return fmt.Errorf("clearing path for movie %q: %w", row.MovieID, err)
 			}
-			if _, err := q.UpdateMovieStatus(ctx, dbgen.UpdateMovieStatusParams{
-				Status:    "wanted",
-				UpdatedAt: now,
-				ID:        row.MovieID,
-			}); err != nil {
-				return fmt.Errorf("resetting status for movie %q: %w", row.MovieID, err)
+			if opts.Hold {
+				if err := q.HoldMovie(ctx, dbgen.HoldMovieParams{HeldSince: &now, ID: row.MovieID}); err != nil {
+					return fmt.Errorf("holding movie %q: %w", row.MovieID, err)
+				}
+			}
+			if !opts.KeepStatus {
+				if _, err := q.UpdateMovieStatus(ctx, dbgen.UpdateMovieStatusParams{
+					Status:    "wanted",
+					UpdatedAt: now,
+					ID:        row.MovieID,
+				}); err != nil {
+					return fmt.Errorf("resetting status for movie %q: %w", row.MovieID, err)
+				}
 			}
 		}
 		return nil
@@ -141,9 +166,86 @@ func (s *Service) DeleteFile(ctx context.Context, fileID string, deleteFromDisk 
 		err = do(s.q)
 	}
 	if err == nil {
-		s.subs.Removed(fileID, deleteFromDisk)
+		s.subs.Removed(fileID, opts.FromDisk)
 	}
 	return err
+}
+
+// EndHold ends a movie's hold, so Prism fetches it again as usual, and
+// returns the movie. Call it when a person asks for the movie. A movie
+// that is not held is fine; one that does not exist is ErrNotFound.
+func (s *Service) EndHold(ctx context.Context, movieID string) (Movie, error) {
+	row, err := s.q.EndMovieHoldReturning(ctx, movieID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Movie{}, ErrNotFound
+	}
+	if err != nil {
+		return Movie{}, fmt.Errorf("ending hold on movie %q: %w", movieID, err)
+	}
+	return rowToMovie(row)
+}
+
+// RestoredFile is a file put back on disk whose record is made again.
+type RestoredFile struct {
+	MovieID       string
+	Path          string
+	SizeBytes     int64
+	QualityJSON   string
+	Edition       *string
+	MediainfoJSON string
+	ImportedAt    string // RFC 3339; now when empty
+	GrabID        *string
+}
+
+// RestoreFile makes the record of a file that was removed and is back on
+// disk, with what was known of it before, marks the movie downloaded and
+// ends its hold. It returns the new record's id.
+func (s *Service) RestoreFile(ctx context.Context, f RestoredFile) (string, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	importedAt := f.ImportedAt
+	if importedAt == "" {
+		importedAt = now
+	}
+	qualityJSON := f.QualityJSON
+	if qualityJSON == "" {
+		qualityJSON = "{}"
+	}
+	id := uuid.New().String()
+	do := func(q dbgen.Querier) error {
+		if _, err := q.CreateMovieFile(ctx, dbgen.CreateMovieFileParams{
+			ID: id, MovieID: f.MovieID, Path: f.Path, SizeBytes: f.SizeBytes, QualityJson: qualityJSON,
+			Edition: f.Edition, ImportedAt: importedAt, IndexedAt: now, GrabID: f.GrabID,
+		}); err != nil {
+			return fmt.Errorf("creating movie file for %q: %w", f.MovieID, err)
+		}
+		if f.MediainfoJSON != "" {
+			if err := q.UpdateMovieFileMediainfo(ctx, dbgen.UpdateMovieFileMediainfoParams{
+				MediainfoJson: f.MediainfoJSON, MediainfoScannedAt: &now, ID: id,
+			}); err != nil {
+				return fmt.Errorf("restoring media info: %w", err)
+			}
+		}
+		if _, err := q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{Path: ptrString(f.Path), UpdatedAt: now, ID: f.MovieID}); err != nil {
+			return fmt.Errorf("updating movie path for %q: %w", f.MovieID, err)
+		}
+		if _, err := q.UpdateMovieStatus(ctx, dbgen.UpdateMovieStatusParams{Status: "downloaded", UpdatedAt: now, ID: f.MovieID}); err != nil {
+			return fmt.Errorf("updating movie status for %q: %w", f.MovieID, err)
+		}
+		if err := q.EndMovieHold(ctx, f.MovieID); err != nil {
+			return fmt.Errorf("ending hold on movie %q: %w", f.MovieID, err)
+		}
+		return nil
+	}
+	var err error
+	if s.sqlDB != nil {
+		err = db.RunInTx(ctx, s.sqlDB, do)
+	} else {
+		err = do(s.q)
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // AttachFile links a file on disk to an existing movie record. It sets
@@ -194,6 +296,10 @@ func (s *Service) AttachFile(ctx context.Context, movieID, filePath string, size
 			ID:        movieID,
 		}); err != nil {
 			return fmt.Errorf("updating movie status for %q: %w", movieID, err)
+		}
+		// A file for it is here: whatever held the movie is over.
+		if err := q.EndMovieHold(ctx, movieID); err != nil {
+			return fmt.Errorf("ending hold on movie %q: %w", movieID, err)
 		}
 		return nil
 	}

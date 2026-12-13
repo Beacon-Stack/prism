@@ -38,6 +38,9 @@ const (
 	StatusSkipped = "skipped"
 )
 
+// HeldReason is the reason a held movie is skipped.
+const HeldReason = "its file was removed, and Prism will not fetch it again until you ask"
+
 // Result describes the outcome of an auto-search for a single movie.
 type Result struct {
 	MovieID string    `json:"movie_id"`
@@ -150,7 +153,8 @@ func NewService(
 
 // SearchMovie performs a full indexer search for a single movie, picks the best
 // release satisfying the quality profile, and submits it to a download client.
-// Works on both monitored and unmonitored movies (explicit user action).
+// Works on both monitored and unmonitored movies (explicit user action). A
+// held movie is skipped: a person asking for it ends the hold first.
 func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, error) {
 	// 1. Fetch the movie.
 	mov, err := s.movieSvc.Get(ctx, movieID)
@@ -159,6 +163,14 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 			return nil, movie.ErrNotFound
 		}
 		return nil, fmt.Errorf("fetching movie: %w", err)
+	}
+
+	// 1a. A held movie is fetched only when a person asks for it, and
+	// whoever does ends the hold first (see movie.Service.EndHold). Every
+	// automatic caller (search on add, bulk search, a replacement for a
+	// stalled download) stops here.
+	if mov.HeldSince != nil {
+		return &Result{MovieID: movieID, Status: StatusSkipped, Reason: HeldReason}, nil
 	}
 
 	// 2. Compute tag-filtered indexer and download client IDs.

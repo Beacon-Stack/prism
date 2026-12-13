@@ -12,6 +12,7 @@ import {
   useDeleteMovieFile,
   useAutoSearch,
   useEditions,
+  useEndMovieHold,
 } from "@/api/movies";
 import { useMovieHaulHistory, useReimportFromHaul } from "@/api/haul";
 import { ManualSearchModal } from "@/components/ManualSearchModal";
@@ -141,6 +142,7 @@ export default function MovieDetail() {
   const updateMovie = useUpdateMovie();
   const refreshMovie = useRefreshMovie();
   const autoSearch = useAutoSearch();
+  const endHold = useEndMovieHold();
   const { data: editions } = useEditions();
 
   const [tab, setTab] = useState<Tab>("overview");
@@ -594,7 +596,27 @@ export default function MovieDetail() {
                     color: "var(--color-text-muted)",
                   }}
                 >
-                  {movie.monitored ? "Missing — Monitored, searching" : "Missing — Not monitored"}
+                  {movie.held_since ? (
+                    <>
+                      <span data-testid="held-notice">
+                        Its file was removed on{" "}
+                        {new Date(movie.held_since).toLocaleDateString()}. Prism
+                        will not fetch it again until you ask.
+                      </span>{" "}
+                      <button
+                        type="button"
+                        style={{ ...actionBtn("var(--color-text-primary)", "var(--color-bg-subtle)"), marginLeft: 6 }}
+                        disabled={endHold.isPending}
+                        onClick={() => endHold.mutate(movie.id)}
+                      >
+                        Fetch it again
+                      </button>
+                    </>
+                  ) : movie.monitored ? (
+                    "Missing — Monitored, searching"
+                  ) : (
+                    "Missing — Not monitored"
+                  )}
                 </div>
               )}
 

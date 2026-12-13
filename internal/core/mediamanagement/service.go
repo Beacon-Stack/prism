@@ -5,6 +5,7 @@ package mediamanagement
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -19,6 +20,12 @@ type Settings struct {
 	ImportExtraFiles       bool
 	ExtraFileExtensions    []string // parsed from comma-separated DB string
 	UnmonitorDeletedMovies bool
+	// RecycleBinPath is where files Prism removes are moved to, instead
+	// of being deleted; "" when none is set.
+	RecycleBinPath string
+	// RecycleBinCleanupDays: files older than this in the recycle bin are
+	// deleted; 0 = never.
+	RecycleBinCleanupDays int
 }
 
 // Service exposes read/write access to the single media_management row.
@@ -40,8 +47,44 @@ func (s *Service) Get(ctx context.Context) (Settings, error) {
 	return fromRow(row), nil
 }
 
+// ValidationError explains why settings can't be saved.
+type ValidationError struct{ Msg string }
+
+func (e *ValidationError) Error() string { return e.Msg }
+
+// validateRecycleBin checks the recycle bin settings. The folder must be
+// absolute and outside every library: inside one, a library scan would
+// find recycled files and import them again.
+func (s *Service) validateRecycleBin(ctx context.Context, st *Settings) error {
+	st.RecycleBinPath = strings.TrimSpace(st.RecycleBinPath)
+	if st.RecycleBinCleanupDays < 0 || st.RecycleBinCleanupDays > 3650 {
+		return &ValidationError{"recycle bin cleanup must be between 0 (never) and 3650 days"}
+	}
+	if st.RecycleBinPath == "" {
+		return nil
+	}
+	if !filepath.IsAbs(st.RecycleBinPath) {
+		return &ValidationError{"the recycle bin folder must be an absolute path"}
+	}
+	st.RecycleBinPath = filepath.Clean(st.RecycleBinPath)
+	libs, err := s.q.ListLibraries(ctx)
+	if err != nil {
+		return fmt.Errorf("media_management: listing libraries: %w", err)
+	}
+	for _, lib := range libs {
+		rel, err := filepath.Rel(filepath.Clean(lib.RootPath), st.RecycleBinPath)
+		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+			return &ValidationError{fmt.Sprintf("the recycle bin can't be inside the library %q: a library scan would import recycled files again", lib.Name)}
+		}
+	}
+	return nil
+}
+
 // Update persists new settings and returns the saved values.
 func (s *Service) Update(ctx context.Context, settings Settings) (Settings, error) {
+	if err := s.validateRecycleBin(ctx, &settings); err != nil {
+		return Settings{}, err
+	}
 	row, err := s.q.UpdateMediaManagement(ctx, dbgen.UpdateMediaManagementParams{
 		RenameMovies:           settings.RenameMovies,
 		StandardMovieFormat:    settings.StandardMovieFormat,
@@ -50,6 +93,8 @@ func (s *Service) Update(ctx context.Context, settings Settings) (Settings, erro
 		ImportExtraFiles:       settings.ImportExtraFiles,
 		ExtraFileExtensions:    strings.Join(settings.ExtraFileExtensions, ","),
 		UnmonitorDeletedMovies: settings.UnmonitorDeletedMovies,
+		RecycleBinPath:         settings.RecycleBinPath,
+		RecycleBinCleanupDays:  int64(settings.RecycleBinCleanupDays),
 	})
 	if err != nil {
 		return Settings{}, fmt.Errorf("media_management: update: %w", err)
@@ -67,6 +112,8 @@ func fromRow(row dbgen.MediaManagement) Settings {
 		ImportExtraFiles:       row.ImportExtraFiles,
 		ExtraFileExtensions:    parseExtensions(row.ExtraFileExtensions),
 		UnmonitorDeletedMovies: row.UnmonitorDeletedMovies,
+		RecycleBinPath:         row.RecycleBinPath,
+		RecycleBinCleanupDays:  int(row.RecycleBinCleanupDays),
 	}
 }
 

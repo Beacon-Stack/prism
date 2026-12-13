@@ -277,6 +277,12 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	fileID := uuid.New().String()
+	// The file remembers the grab it came from, so a removed file can be
+	// downloaded again from the same release.
+	var fileGrabID *string
+	if grabID != "" {
+		fileGrabID = &grabID
+	}
 
 	dbOps := func(dbq dbgen.Querier) error {
 		if _, err := dbq.CreateMovieFile(ctx, dbgen.CreateMovieFileParams{
@@ -287,6 +293,7 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 			QualityJson: string(qualityJSON),
 			ImportedAt:  now,
 			IndexedAt:   now,
+			GrabID:      fileGrabID,
 		}); err != nil {
 			return fmt.Errorf("creating movie_file record: %w", err)
 		}
@@ -305,6 +312,11 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 			ID:        grab.MovieID,
 		}); err != nil {
 			return fmt.Errorf("updating movie status: %w", err)
+		}
+		// A file for it is here: a movie held after its file was removed
+		// is fetched as usual again.
+		if err := dbq.EndMovieHold(ctx, grab.MovieID); err != nil {
+			return fmt.Errorf("ending movie hold: %w", err)
 		}
 		return nil
 	}

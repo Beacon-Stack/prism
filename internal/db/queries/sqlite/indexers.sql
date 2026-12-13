@@ -92,3 +92,14 @@ SELECT * FROM grab_history
 WHERE lower(client_item_id) = lower(sqlc.arg('client_item_id'))
 ORDER BY grabbed_at DESC
 LIMIT 1;
+
+-- name: GetLastCompletedGrabBefore :one
+-- The movie's newest finished download grabbed no later than the given
+-- time: the best guess at where a file imported at that time came from,
+-- when the import did not record it.
+SELECT * FROM grab_history
+WHERE movie_id = sqlc.arg('movie_id')
+  AND download_status = 'completed'
+  AND grabbed_at <= sqlc.arg('before')
+ORDER BY grabbed_at DESC
+LIMIT 1;

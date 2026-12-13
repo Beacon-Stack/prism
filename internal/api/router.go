@@ -43,6 +43,8 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/recyclebin"
+	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/stats"
 	"github.com/beacon-stack/prism/internal/core/tag"
@@ -77,6 +79,8 @@ type RouterConfig struct {
 	IndexerService           *indexer.Service
 	DownloaderService        *downloader.Service
 	BlocklistService         *blocklist.Service
+	RemovalService           *removal.Service
+	RecycleBinService        *recyclebin.Service
 	QueueService             *queue.Service
 	Scheduler                *scheduler.Scheduler
 	NotifyStore              *notify.Store
@@ -224,12 +228,20 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			autoSvc.SetSeedChecker(seedcheck.NewService(cfg.DownloaderService))
 		}
 		v1.RegisterReleaseRoutes(humaAPI, cfg.IndexerService, cfg.MovieService, cfg.DownloaderService, cfg.BlocklistService, cfg.QualityService, autoSvc, cfg.QueueService, cfg.Logger)
+		if cfg.RemovalService != nil && autoSvc != nil {
+			v1.RegisterRemovedFileGrabRoute(humaAPI, cfg.RemovalService, cfg.IndexerService, cfg.MovieService,
+				cfg.DownloaderService, cfg.BlocklistService, cfg.QualityService, autoSvc, cfg.QueueService, cfg.Logger)
+		}
 
 		v1.RegisterHistoryRoutes(humaAPI, cfg.IndexerService)
 	}
 
 	if cfg.BlocklistService != nil {
 		v1.RegisterBlocklistRoutes(humaAPI, cfg.BlocklistService)
+	}
+
+	if cfg.RemovalService != nil {
+		v1.RegisterRemovalRequestRoutes(humaAPI, cfg.RemovalService)
 	}
 
 	if cfg.DownloaderService != nil {
@@ -268,6 +280,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 
 	if cfg.MediaManagementService != nil {
 		v1.RegisterMediaManagementRoutes(humaAPI, cfg.MediaManagementService)
+	}
+
+	if cfg.RecycleBinService != nil {
+		v1.RegisterRecycleBinRoutes(humaAPI, cfg.RecycleBinService)
 	}
 
 	if cfg.DownloadHandlingService != nil {

@@ -93,6 +93,7 @@ type movieBody struct {
 	AddedAt             time.Time        `json:"added_at"                       doc:"When the movie was added"`
 	UpdatedAt           time.Time        `json:"updated_at"                     doc:"When the record was last changed"`
 	MetadataRefreshedAt *time.Time       `json:"metadata_refreshed_at,omitempty" doc:"When metadata was last refreshed"`
+	HeldSince           *time.Time       `json:"held_since,omitempty"           doc:"Set while the movie is held: its last file was removed through a removal request, and nothing automatic (RSS sync, search on add, bulk search) fetches it again. Ends when a person searches or grabs it, a file for it is imported, its removed file is restored or grabbed again, or DELETE /api/v1/movies/{id}/hold"`
 }
 
 type watchStatusBody struct {
@@ -244,6 +245,7 @@ func movieToBody(m movie.Movie) *movieBody {
 		AddedAt:             m.AddedAt,
 		UpdatedAt:           m.UpdatedAt,
 		MetadataRefreshedAt: m.MetadataRefreshedAt,
+		HeldSince:           m.HeldSince,
 	}
 }
 
@@ -488,6 +490,25 @@ func RegisterMovieRoutes(api huma.API, svc *movie.Service, tagSvc *tag.Service, 
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to delete movie", err)
 		}
 		return &movieDeleteOutput{}, nil
+	})
+
+	// DELETE /api/v1/movies/{id}/hold
+	huma.Register(api, huma.Operation{
+		OperationID: "end-movie-hold",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/movies/{id}/hold",
+		Summary:     "Let Prism fetch a held movie again",
+		Description: "Ends the hold set when the movie's last file was removed through a removal request, so RSS sync and other automatic searches fetch it again. Returns the movie. A movie that is not held is returned as it is.",
+		Tags:        []string{"Movies"},
+	}, func(ctx context.Context, input *deleteMovieInput) (*movieOutput, error) {
+		m, err := svc.EndHold(ctx, input.ID)
+		if err != nil {
+			if errors.Is(err, movie.ErrNotFound) {
+				return nil, huma.Error404NotFound("movie not found")
+			}
+			return nil, huma.NewError(http.StatusInternalServerError, "failed to end the hold", err)
+		}
+		return &movieOutput{Body: movieToBody(m)}, nil
 	})
 
 	// POST /api/v1/movies/{id}/refresh

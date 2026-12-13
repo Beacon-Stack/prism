@@ -147,5 +147,6 @@ func rowToMovieFromWithFilesRow(r dbgen.ListMonitoredMoviesWithFilesRow) (Movie,
 		UpdatedAt:           r.UpdatedAt,
 		MetadataRefreshedAt: r.MetadataRefreshedAt,
 		MinimumAvailability: r.MinimumAvailability,
+		HeldSince:           r.HeldSince,
 	})
 }

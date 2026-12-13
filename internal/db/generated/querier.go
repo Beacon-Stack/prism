@@ -14,6 +14,12 @@ type Querier interface {
 	AddIndexerTag(ctx context.Context, arg AddIndexerTagParams) error
 	AddMovieTag(ctx context.Context, arg AddMovieTagParams) error
 	ClearBlocklist(ctx context.Context) error
+	// On startup: a removal that was under way when Prism stopped did not
+	// finish, and the request waits again.
+	ClearRemovalChecks(ctx context.Context) error
+	// On startup: a restore that was under way when Prism stopped did not
+	// finish.
+	ClearRestores(ctx context.Context) error
 	CountActivities(ctx context.Context, arg CountActivitiesParams) (int64, error)
 	CountBlocklist(ctx context.Context) (int64, error)
 	CountDownloadClientsForTag(ctx context.Context, tagID string) (int64, error)
@@ -29,6 +35,7 @@ type Querier interface {
 	CountMoviesForTag(ctx context.Context, tagID string) (int64, error)
 	CountMoviesInLibrary(ctx context.Context, libraryID string) (int64, error)
 	CountNotificationsForTag(ctx context.Context, tagID string) (int64, error)
+	CountPendingRemovalRequests(ctx context.Context) (int64, error)
 	CreateBlocklistEntry(ctx context.Context, arg CreateBlocklistEntryParams) (Blocklist, error)
 	CreateCollection(ctx context.Context, arg CreateCollectionParams) (Collection, error)
 	CreateCustomFormat(ctx context.Context, arg CreateCustomFormatParams) (CustomFormat, error)
@@ -45,6 +52,8 @@ type Querier interface {
 	CreateMovieFile(ctx context.Context, arg CreateMovieFileParams) (MovieFile, error)
 	CreateQualityProfile(ctx context.Context, arg CreateQualityProfileParams) (QualityProfile, error)
 	CreateRemotePathMapping(ctx context.Context, arg CreateRemotePathMappingParams) (RemotePathMapping, error)
+	CreateRemovalRequest(ctx context.Context, arg CreateRemovalRequestParams) (RemovalRequest, error)
+	CreateRemovedFile(ctx context.Context, arg CreateRemovedFileParams) (RemovedFile, error)
 	CreateTag(ctx context.Context, arg CreateTagParams) (Tag, error)
 	DeleteBlocklistEntry(ctx context.Context, id string) error
 	DeleteCollection(ctx context.Context, id string) error
@@ -64,6 +73,11 @@ type Querier interface {
 	DeleteSetting(ctx context.Context, key string) error
 	DeleteTag(ctx context.Context, id string) error
 	DetachQualityProfileFromPulse(ctx context.Context, id string) error
+	EndMovieHold(ctx context.Context, id string) error
+	EndMovieHoldReturning(ctx context.Context, id string) (Movie, error)
+	FailRemovalCheck(ctx context.Context, arg FailRemovalCheckParams) error
+	FailRestore(ctx context.Context, arg FailRestoreParams) error
+	FinishRestore(ctx context.Context, arg FinishRestoreParams) error
 	GetCollection(ctx context.Context, id string) (Collection, error)
 	GetCollectionByPerson(ctx context.Context, arg GetCollectionByPersonParams) (Collection, error)
 	GetCollectionStats(ctx context.Context) (GetCollectionStatsRow, error)
@@ -74,6 +88,10 @@ type Querier interface {
 	GetGrabStats(ctx context.Context) (GetGrabStatsRow, error)
 	GetImportListConfig(ctx context.Context, id string) (ImportListConfig, error)
 	GetIndexerConfig(ctx context.Context, id string) (IndexerConfig, error)
+	// The movie's newest finished download grabbed no later than the given
+	// time: the best guess at where a file imported at that time came from,
+	// when the import did not record it.
+	GetLastCompletedGrabBefore(ctx context.Context, arg GetLastCompletedGrabBeforeParams) (GrabHistory, error)
 	// The grab a download client knows by this id (for a torrent, its info
 	// hash). An id can come back after a grab was removed and made again, so
 	// the newest wins. Hashes are compared without regard to case.
@@ -87,7 +105,11 @@ type Querier interface {
 	GetMovieFileByPath(ctx context.Context, path string) (MovieFile, error)
 	GetMovieYearDistribution(ctx context.Context) ([]GetMovieYearDistributionRow, error)
 	GetMoviesAddedByMonth(ctx context.Context) ([]GetMoviesAddedByMonthRow, error)
+	GetPendingRemovalRequestByPath(ctx context.Context, path string) (RemovalRequest, error)
 	GetQualityProfile(ctx context.Context, id string) (QualityProfile, error)
+	GetRemovalRequest(ctx context.Context, id string) (RemovalRequest, error)
+	GetRemovedFile(ctx context.Context, id string) (RemovedFile, error)
+	GetRemovedFileByRequest(ctx context.Context, removalRequestID string) (RemovedFile, error)
 	GetSetting(ctx context.Context, key string) (string, error)
 	GetStorageTotals(ctx context.Context) (GetStorageTotalsRow, error)
 	GetSyncState(ctx context.Context, mediaServerID string) (string, error)
@@ -96,6 +118,7 @@ type Querier interface {
 	// "Owned" is a movie with a file: the share watched is of what can be watched.
 	GetWatchTotals(ctx context.Context) (GetWatchTotalsRow, error)
 	GetWatchesByMonth(ctx context.Context) ([]GetWatchesByMonthRow, error)
+	HoldMovie(ctx context.Context, arg HoldMovieParams) error
 	InsertActivity(ctx context.Context, arg InsertActivityParams) error
 	InsertStorageSnapshot(ctx context.Context, arg InsertStorageSnapshotParams) error
 	InsertWatchEvent(ctx context.Context, arg InsertWatchEventParams) error
@@ -166,6 +189,8 @@ type Querier interface {
 	// have ..." rows.
 	ListRecentlyAddedMovies(ctx context.Context, limit int64) ([]ListRecentlyAddedMoviesRow, error)
 	ListRemotePathMappings(ctx context.Context) ([]RemotePathMapping, error)
+	ListRemovalRequestsByStatus(ctx context.Context, arg ListRemovalRequestsByStatusParams) ([]RemovalRequest, error)
+	ListRemovedFiles(ctx context.Context, limit int64) ([]RemovedFile, error)
 	ListStorageSnapshots(ctx context.Context, limit int64) ([]StorageSnapshot, error)
 	ListTags(ctx context.Context) ([]Tag, error)
 	ListUnmatchedLibraryFileCandidates(ctx context.Context, libraryID string) ([]LibraryFileCandidate, error)
@@ -183,6 +208,7 @@ type Querier interface {
 	// A release whose advertised and tracker-reported seed counts are both
 	// known. A later check of the same release replaces the earlier one.
 	RecordIndexerSeedCheck(ctx context.Context, arg RecordIndexerSeedCheckParams) error
+	ResolveRemovalRequest(ctx context.Context, arg ResolveRemovalRequestParams) (int64, error)
 	SetCustomFormatScore(ctx context.Context, arg SetCustomFormatScoreParams) error
 	// Download client tag operations.
 	SetDownloadClientTags(ctx context.Context, downloadClientID string) error
@@ -193,7 +219,14 @@ type Querier interface {
 	// Movie tag operations.
 	SetMovieTags(ctx context.Context, movieID string) error
 	SetObservedSeeds(ctx context.Context, arg SetObservedSeedsParams) error
+	SetRemovalRequestError(ctx context.Context, arg SetRemovalRequestErrorParams) error
 	SetSetting(ctx context.Context, arg SetSettingParams) error
+	// Claims a waiting request for removal; 0 rows when it is not waiting or
+	// is already being removed.
+	StartRemovalCheck(ctx context.Context, arg StartRemovalCheckParams) (int64, error)
+	// Claims a record for putting its file back; 0 rows when it was already
+	// put back or is being put back.
+	StartRestore(ctx context.Context, arg StartRestoreParams) (int64, error)
 	SumMovieFileSizesByLibrary(ctx context.Context, libraryID string) (interface{}, error)
 	UpdateCollectionCounts(ctx context.Context, arg UpdateCollectionCountsParams) error
 	UpdateCustomFormat(ctx context.Context, arg UpdateCustomFormatParams) (CustomFormat, error)
@@ -215,6 +248,8 @@ type Querier interface {
 	UpdateMoviePreferredEdition(ctx context.Context, arg UpdateMoviePreferredEditionParams) error
 	UpdateMovieStatus(ctx context.Context, arg UpdateMovieStatusParams) (Movie, error)
 	UpdateMovieTMDBID(ctx context.Context, arg UpdateMovieTMDBIDParams) error
+	// A file marked again: the new request's details replace the old ones.
+	UpdatePendingRemovalRequest(ctx context.Context, arg UpdatePendingRemovalRequestParams) (RemovalRequest, error)
 	UpdateQualityDefinitionSizes(ctx context.Context, arg UpdateQualityDefinitionSizesParams) error
 	UpdateQualityProfile(ctx context.Context, arg UpdateQualityProfileParams) (QualityProfile, error)
 	UpdateTag(ctx context.Context, arg UpdateTagParams) (Tag, error)

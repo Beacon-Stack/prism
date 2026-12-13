@@ -64,6 +64,12 @@ export interface Movie {
   added_at: string;
   updated_at: string;
   metadata_refreshed_at?: string;
+  /**
+   * Set while the movie is held: its last file was removed through a
+   * removal request, and nothing automatic fetches it again until a
+   * person asks.
+   */
+  held_since?: string;
   watch_status?: {
     watched: boolean;
     play_count: number;
@@ -333,6 +339,10 @@ export interface MediaManagement {
   import_extra_files: boolean;
   extra_file_extensions: string;
   unmonitor_deleted_movies: boolean;
+  /** Folder removed files are moved to; "" when none is set. */
+  recycle_bin_path: string;
+  /** Files older than this in the recycle bin are deleted; 0 = never. */
+  recycle_bin_cleanup_days: number;
 }
 
 // Library disk import

@@ -613,3 +613,37 @@ func TestExplain_MixedDecisionsReturnedInOrder(t *testing.T) {
 		t.Errorf("expected at least one ReasonQualityNotAllowed, got %+v", gotReasons)
 	}
 }
+
+// A held movie (its last file removed through a removal request) is not
+// fetched by an automatic search: search on add and the bulk search go
+// through SearchMovie and SearchMovies, and so does the replacement of a
+// stalled download. A person asking ends the hold before searching.
+func TestSearchMovie_SkipsHeldMovie(t *testing.T) {
+	t.Parallel()
+	env := setup(t)
+	seedWithIndexerAndDownloader(t, env)
+	mov := testutil.SeedMovie(t, env.q)
+	held := time.Now().UTC().Format(time.RFC3339)
+	if err := env.q.HoldMovie(context.Background(), dbgen.HoldMovieParams{HeldSince: &held, ID: mov.ID}); err != nil {
+		t.Fatal(err)
+	}
+	env.mockIdx.releases = []plugin.Release{
+		{GUID: "r1", Title: "Inception 2010 1080p", Protocol: plugin.ProtocolTorrent, DownloadURL: "http://x/1",
+			Quality: plugin.Quality{Resolution: "1080p", Source: "bluray", Codec: "x264"}, Seeds: 50},
+	}
+
+	result, err := env.svc.SearchMovie(context.Background(), mov.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != autosearch.StatusSkipped || result.Reason != autosearch.HeldReason {
+		t.Fatalf("got %q (%s); want skipped as held", result.Status, result.Reason)
+	}
+	bulk := env.svc.SearchMovies(context.Background(), []string{mov.ID})
+	if bulk.Grabbed != 0 || bulk.Results[0].Status != autosearch.StatusSkipped {
+		t.Fatalf("bulk search grabbed %d (%+v); want the held movie skipped", bulk.Grabbed, bulk.Results[0])
+	}
+	if grabs, _ := env.q.ListActiveGrabs(context.Background()); len(grabs) != 0 {
+		t.Fatalf("%d grabs recorded for a held movie", len(grabs))
+	}
+}

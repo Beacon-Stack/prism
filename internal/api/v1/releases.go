@@ -259,163 +259,12 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 		Tags:          []string{"Releases"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, input *grabInput) (*grabOutput, error) {
-		mov, err := movieSvc.Get(ctx, input.MovieID)
+		out, err := grabRelease(ctx, grabDeps{
+			indexerSvc: indexerSvc, movieSvc: movieSvc, downloaderSvc: downloaderSvc, blocklistSvc: blocklistSvc,
+			qualitySvc: qualitySvc, queueSvc: queueSvc, logger: logger,
+		}, input.MovieID, input.Body)
 		if err != nil {
-			if errors.Is(err, movie.ErrNotFound) {
-				return nil, huma.Error404NotFound("movie not found")
-			}
-			return nil, huma.NewError(http.StatusInternalServerError, "failed to get movie", err)
-		}
-
-		var qual plugin.Quality
-		if len(input.Body.Quality) > 0 {
-			_ = json.Unmarshal(input.Body.Quality, &qual)
-		}
-
-		release := plugin.Release{
-			GUID:        input.Body.GUID,
-			Title:       input.Body.Title,
-			Protocol:    plugin.Protocol(input.Body.Protocol),
-			DownloadURL: input.Body.DownloadURL,
-			Size:        input.Body.Size,
-			Quality:     qual,
-			// Tell Haul which movie this is, so its history can answer
-			// "have I downloaded anything for this movie?".
-			MediaTitle: mov.Title,
-			MediaYear:  mov.Year,
-			TMDBID:     mov.TMDBID,
-			MovieID:    mov.ID,
-		}
-
-		// Reject releases that are on the blocklist.
-		if blocklistSvc != nil {
-			blocked, blErr := blocklistSvc.IsBlocklisted(ctx, input.Body.GUID)
-			if blErr != nil {
-				logger.Warn("grab: blocklist check failed", "guid", input.Body.GUID, "error", blErr)
-			} else if blocked {
-				return nil, huma.NewError(http.StatusConflict, "release is blocklisted")
-			}
-		}
-
-		// Precheck: refuse to grab if there's already an active download for
-		// this movie. Without this, we would submit the new release to the
-		// download client and THEN fail at the grab_history insert because of
-		// the unique partial index idx_grab_history_active_movie — leaving an
-		// orphan download in the client with no Prism record. Returning 409
-		// here gives the user a clear error and keeps the download client in
-		// a known state.
-		var replacing *dbgen.GrabHistory
-		if existing, ageErr := indexerSvc.ActiveGrabForMovie(ctx, input.MovieID); ageErr != nil {
-			logger.Warn("grab: active-grab precheck failed", "movie_id", input.MovieID, "error", ageErr)
-		} else if existing != nil && queueSvc != nil && input.Body.ReplaceGrabID == existing.ID {
-			replacing = existing
-		} else if existing != nil {
-			return nil, huma.NewError(http.StatusConflict,
-				"already downloading another release for this movie ("+existing.ReleaseTitle+
-					"). Remove it from the queue first if you want to grab a different one.")
-		}
-
-		// Submit to download client when one is configured.
-		var dcID, itemID string
-		if downloaderSvc != nil {
-			id, item, err := downloaderSvc.Add(ctx, release, nil)
-			if err != nil {
-				if errors.Is(err, downloader.ErrNoCompatibleClient) {
-					return nil, huma.NewError(http.StatusServiceUnavailable,
-						"no download client configured for this protocol — add one at /api/v1/download-clients", err)
-				}
-				// Auto-blocklist releases that the download client rejects.
-				if blocklistSvc != nil {
-					blErr := blocklistSvc.Add(ctx, input.MovieID, input.Body.GUID, input.Body.Title,
-						input.Body.IndexerID, input.Body.Protocol, input.Body.Size, "grab failed")
-					if blErr != nil && !errors.Is(blErr, blocklist.ErrAlreadyBlocklisted) {
-						logger.Warn("grab: failed to auto-blocklist rejected release",
-							"guid", input.Body.GUID, "error", blErr)
-					}
-				}
-				return nil, huma.NewError(http.StatusBadGateway, "download client: "+err.Error())
-			}
-			dcID = id
-			itemID = item
-		}
-
-		// A swap removes the old download only now, when the new one is
-		// safely in the download client. If the old one won't go, the
-		// new one is taken back out so the movie isn't downloading twice.
-		if replacing != nil {
-			if rmErr := queueSvc.RemoveFromQueue(ctx, replacing.ID, true); rmErr != nil {
-				logger.Warn("grab: could not remove the download being replaced",
-					"movie_id", input.MovieID, "grab_id", replacing.ID, "error", rmErr)
-				if dcID != "" && itemID != "" {
-					if c, cErr := downloaderSvc.ClientFor(ctx, dcID); cErr == nil {
-						_ = c.Remove(ctx, itemID, true)
-					}
-				}
-				return nil, huma.NewError(http.StatusBadGateway,
-					"could not remove the current download ("+replacing.ReleaseTitle+"), so nothing was changed: "+rmErr.Error())
-			}
-			logger.Info("grab: replaced a download",
-				"movie_id", input.MovieID, "removed", replacing.ReleaseTitle, "grabbed", input.Body.Title)
-		}
-
-		// Compute score breakdown against the movie's quality profile.
-		var breakdownJSON string
-		if qualitySvc != nil {
-			if p, pErr := qualitySvc.Get(ctx, mov.QualityProfileID); pErr == nil {
-				_, bd := p.ScoreWithBreakdown(release.Quality)
-				if b, bErr := json.Marshal(bd); bErr == nil {
-					breakdownJSON = string(b)
-				}
-			}
-		}
-
-		history, err := indexerSvc.Grab(ctx, input.MovieID, input.Body.IndexerID, release, dcID, itemID, breakdownJSON)
-		if err != nil {
-			// Race-window safety net: another grab for this movie raced ahead
-			// of us between the precheck above and this insert, hitting the
-			// idx_grab_history_active_movie unique index. We've already
-			// submitted to the download client at this point, so a successful
-			// grab is now ALSO orphaned in the client — log loudly so the
-			// operator can clean up. (Prevention is the precheck; this is the
-			// belt-and-braces.)
-			if dbutil.IsUniqueViolation(err) {
-				logger.Error("grab: race lost on active-grab unique index — download client may have an orphan",
-					"movie_id", input.MovieID,
-					"release_title", input.Body.Title,
-					"dc_id", dcID,
-					"item_id", itemID,
-				)
-				return nil, huma.NewError(http.StatusConflict,
-					"another grab for this movie was recorded just now. The new release was sent to the download client but has no Prism record — remove it manually if you don't want it.")
-			}
-			logger.Error("grab: failed to record grab history",
-				"movie_id", input.MovieID,
-				"indexer_id", input.Body.IndexerID,
-				"dc_id", dcID,
-				"item_id", itemID,
-				"error", err,
-			)
-			return nil, huma.NewError(http.StatusInternalServerError, "failed to record grab: "+err.Error())
-		}
-
-		indexerSvc.NoteAdvertisedSeeds(ctx, input.Body.IndexerID, input.Body.GUID, input.Body.UncheckedSeeds)
-
-		grabbedAt, _ := time.Parse(time.RFC3339, history.GrabbedAt)
-		out := &grabHistoryBody{
-			ID:               history.ID,
-			MovieID:          history.MovieID,
-			IndexerID:        dbutil.NullStringPtr(history.IndexerID),
-			ReleaseGUID:      history.ReleaseGuid,
-			ReleaseTitle:     history.ReleaseTitle,
-			Protocol:         history.Protocol,
-			Size:             history.Size,
-			DownloadClientID: dbutil.NullStringPtr(history.DownloadClientID),
-			ClientItemID:     dbutil.NullStringPtr(history.ClientItemID),
-			DownloadStatus:   history.DownloadStatus,
-			GrabbedAt:        grabbedAt,
-		}
-		if history.ScoreBreakdown != "" {
-			out.ScoreBreakdown = json.RawMessage(history.ScoreBreakdown)
+			return nil, err
 		}
 		return &grabOutput{Body: out}, nil
 	})
@@ -438,20 +287,9 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 		Description: "Searches all indexers, picks the best release that satisfies the movie's quality profile, and submits it to a download client. Works on both monitored and unmonitored movies.",
 		Tags:        []string{"Releases"},
 	}, func(ctx context.Context, input *autoSearchInput) (*autoSearchOutput, error) {
-		result, err := autoSearchSvc.SearchMovie(ctx, input.MovieID)
+		result, err := searchAskedFor(movieSvc, autoSearchSvc)(ctx, input.MovieID)
 		if err != nil {
-			if errors.Is(err, movie.ErrNotFound) {
-				return nil, huma.Error404NotFound("movie not found")
-			}
-			errMsg := err.Error()
-			switch {
-			case strings.Contains(errMsg, "no download client configured"):
-				return nil, huma.NewError(http.StatusServiceUnavailable, errMsg)
-			case strings.Contains(errMsg, "all indexers failed"):
-				return nil, huma.NewError(http.StatusBadGateway, errMsg)
-			default:
-				return nil, huma.NewError(http.StatusInternalServerError, errMsg)
-			}
+			return nil, autoSearchError(err)
 		}
 		return &autoSearchOutput{Body: result}, nil
 	})
@@ -499,4 +337,219 @@ func RegisterReleaseRoutes(api huma.API, indexerSvc *indexer.Service, movieSvc *
 			Total:   len(ids),
 		}}, nil
 	})
+}
+
+// searchAskedFor returns the search for a movie a person asked for: the
+// movie's Search button, or grabbing a removed file again. A person asking
+// ends the movie's hold first; automatic searches (search on add, bulk
+// search, a replacement for a stalled download) call SearchMovie as it is,
+// which skips a held movie.
+func searchAskedFor(movieSvc *movie.Service, autoSearchSvc *autosearch.Service) func(context.Context, string) (*autosearch.Result, error) {
+	return func(ctx context.Context, movieID string) (*autosearch.Result, error) {
+		if _, err := movieSvc.EndHold(ctx, movieID); err != nil && !errors.Is(err, movie.ErrNotFound) {
+			return nil, err
+		}
+		return autoSearchSvc.SearchMovie(ctx, movieID)
+	}
+}
+
+// grabDeps is what grabbing a chosen release needs.
+type grabDeps struct {
+	indexerSvc    *indexer.Service
+	movieSvc      *movie.Service
+	downloaderSvc *downloader.Service
+	blocklistSvc  *blocklist.Service
+	qualitySvc    *quality.Service
+	queueSvc      *queue.Service
+	logger        *slog.Logger
+}
+
+// grabRelease sends a chosen release to a download client and records
+// the grab. It is the one path for grabbing a release a person picked:
+// from a search, or again after its file was removed. Errors are huma
+// errors, ready to return.
+func grabRelease(ctx context.Context, d grabDeps, movieID string, body grabReleaseBody) (*grabHistoryBody, error) {
+	indexerSvc, movieSvc, downloaderSvc, blocklistSvc, qualitySvc, queueSvc, logger :=
+		d.indexerSvc, d.movieSvc, d.downloaderSvc, d.blocklistSvc, d.qualitySvc, d.queueSvc, d.logger
+	mov, err := movieSvc.Get(ctx, movieID)
+	if err != nil {
+		if errors.Is(err, movie.ErrNotFound) {
+			return nil, huma.Error404NotFound("movie not found")
+		}
+		return nil, huma.NewError(http.StatusInternalServerError, "failed to get movie", err)
+	}
+
+	var qual plugin.Quality
+	if len(body.Quality) > 0 {
+		_ = json.Unmarshal(body.Quality, &qual)
+	}
+
+	release := plugin.Release{
+		GUID:        body.GUID,
+		Title:       body.Title,
+		Protocol:    plugin.Protocol(body.Protocol),
+		DownloadURL: body.DownloadURL,
+		Size:        body.Size,
+		Quality:     qual,
+		// Tell Haul which movie this is, so its history can answer
+		// "have I downloaded anything for this movie?".
+		MediaTitle: mov.Title,
+		MediaYear:  mov.Year,
+		TMDBID:     mov.TMDBID,
+		MovieID:    mov.ID,
+	}
+
+	// Reject releases that are on the blocklist.
+	if blocklistSvc != nil {
+		blocked, blErr := blocklistSvc.IsBlocklisted(ctx, body.GUID)
+		if blErr != nil {
+			logger.Warn("grab: blocklist check failed", "guid", body.GUID, "error", blErr)
+		} else if blocked {
+			return nil, huma.NewError(http.StatusConflict, "release is blocklisted")
+		}
+	}
+
+	// Precheck: refuse to grab if there's already an active download for
+	// this movie. Without this, we would submit the new release to the
+	// download client and THEN fail at the grab_history insert because of
+	// the unique partial index idx_grab_history_active_movie — leaving an
+	// orphan download in the client with no Prism record. Returning 409
+	// here gives the user a clear error and keeps the download client in
+	// a known state.
+	var replacing *dbgen.GrabHistory
+	if existing, ageErr := indexerSvc.ActiveGrabForMovie(ctx, movieID); ageErr != nil {
+		logger.Warn("grab: active-grab precheck failed", "movie_id", movieID, "error", ageErr)
+	} else if existing != nil && queueSvc != nil && body.ReplaceGrabID == existing.ID {
+		replacing = existing
+	} else if existing != nil {
+		return nil, huma.NewError(http.StatusConflict,
+			"already downloading another release for this movie ("+existing.ReleaseTitle+
+				"). Remove it from the queue first if you want to grab a different one.")
+	}
+
+	// Submit to download client when one is configured.
+	var dcID, itemID string
+	if downloaderSvc != nil {
+		id, item, err := downloaderSvc.Add(ctx, release, nil)
+		if err != nil {
+			if errors.Is(err, downloader.ErrNoCompatibleClient) {
+				return nil, huma.NewError(http.StatusServiceUnavailable,
+					"no download client configured for this protocol — add one at /api/v1/download-clients", err)
+			}
+			// Auto-blocklist releases that the download client rejects.
+			if blocklistSvc != nil {
+				blErr := blocklistSvc.Add(ctx, movieID, body.GUID, body.Title,
+					body.IndexerID, body.Protocol, body.Size, "grab failed")
+				if blErr != nil && !errors.Is(blErr, blocklist.ErrAlreadyBlocklisted) {
+					logger.Warn("grab: failed to auto-blocklist rejected release",
+						"guid", body.GUID, "error", blErr)
+				}
+			}
+			return nil, huma.NewError(http.StatusBadGateway, "download client: "+err.Error())
+		}
+		dcID = id
+		itemID = item
+	}
+
+	// A swap removes the old download only now, when the new one is
+	// safely in the download client. If the old one won't go, the
+	// new one is taken back out so the movie isn't downloading twice.
+	if replacing != nil {
+		if rmErr := queueSvc.RemoveFromQueue(ctx, replacing.ID, true); rmErr != nil {
+			logger.Warn("grab: could not remove the download being replaced",
+				"movie_id", movieID, "grab_id", replacing.ID, "error", rmErr)
+			if dcID != "" && itemID != "" {
+				if c, cErr := downloaderSvc.ClientFor(ctx, dcID); cErr == nil {
+					_ = c.Remove(ctx, itemID, true)
+				}
+			}
+			return nil, huma.NewError(http.StatusBadGateway,
+				"could not remove the current download ("+replacing.ReleaseTitle+"), so nothing was changed: "+rmErr.Error())
+		}
+		logger.Info("grab: replaced a download",
+			"movie_id", movieID, "removed", replacing.ReleaseTitle, "grabbed", body.Title)
+	}
+
+	// Compute score breakdown against the movie's quality profile.
+	var breakdownJSON string
+	if qualitySvc != nil {
+		if p, pErr := qualitySvc.Get(ctx, mov.QualityProfileID); pErr == nil {
+			_, bd := p.ScoreWithBreakdown(release.Quality)
+			if b, bErr := json.Marshal(bd); bErr == nil {
+				breakdownJSON = string(b)
+			}
+		}
+	}
+
+	history, err := indexerSvc.Grab(ctx, movieID, body.IndexerID, release, dcID, itemID, breakdownJSON)
+	if err != nil {
+		// Race-window safety net: another grab for this movie raced ahead
+		// of us between the precheck above and this insert, hitting the
+		// idx_grab_history_active_movie unique index. We've already
+		// submitted to the download client at this point, so a successful
+		// grab is now ALSO orphaned in the client — log loudly so the
+		// operator can clean up. (Prevention is the precheck; this is the
+		// belt-and-braces.)
+		if dbutil.IsUniqueViolation(err) {
+			logger.Error("grab: race lost on active-grab unique index — download client may have an orphan",
+				"movie_id", movieID,
+				"release_title", body.Title,
+				"dc_id", dcID,
+				"item_id", itemID,
+			)
+			return nil, huma.NewError(http.StatusConflict,
+				"another grab for this movie was recorded just now. The new release was sent to the download client but has no Prism record — remove it manually if you don't want it.")
+		}
+		logger.Error("grab: failed to record grab history",
+			"movie_id", movieID,
+			"indexer_id", body.IndexerID,
+			"dc_id", dcID,
+			"item_id", itemID,
+			"error", err,
+		)
+		return nil, huma.NewError(http.StatusInternalServerError, "failed to record grab: "+err.Error())
+	}
+
+	indexerSvc.NoteAdvertisedSeeds(ctx, body.IndexerID, body.GUID, body.UncheckedSeeds)
+
+	// A person picked this release: if the movie was held after its file
+	// was removed, it no longer is.
+	if _, err := movieSvc.EndHold(ctx, movieID); err != nil {
+		logger.Warn("grab: could not end the movie's hold", "movie_id", movieID, "error", err)
+	}
+
+	grabbedAt, _ := time.Parse(time.RFC3339, history.GrabbedAt)
+	out := &grabHistoryBody{
+		ID:               history.ID,
+		MovieID:          history.MovieID,
+		IndexerID:        dbutil.NullStringPtr(history.IndexerID),
+		ReleaseGUID:      history.ReleaseGuid,
+		ReleaseTitle:     history.ReleaseTitle,
+		Protocol:         history.Protocol,
+		Size:             history.Size,
+		DownloadClientID: dbutil.NullStringPtr(history.DownloadClientID),
+		ClientItemID:     dbutil.NullStringPtr(history.ClientItemID),
+		DownloadStatus:   history.DownloadStatus,
+		GrabbedAt:        grabbedAt,
+	}
+	if history.ScoreBreakdown != "" {
+		out.ScoreBreakdown = json.RawMessage(history.ScoreBreakdown)
+	}
+	return out, nil
+}
+
+// autoSearchError turns an automatic search's error into a huma error.
+func autoSearchError(err error) error {
+	if errors.Is(err, movie.ErrNotFound) {
+		return huma.Error404NotFound("movie not found")
+	}
+	errMsg := err.Error()
+	switch {
+	case strings.Contains(errMsg, "no download client configured"):
+		return huma.NewError(http.StatusServiceUnavailable, errMsg)
+	case strings.Contains(errMsg, "all indexers failed"):
+		return huma.NewError(http.StatusBadGateway, errMsg)
+	default:
+		return huma.NewError(http.StatusInternalServerError, errMsg)
+	}
 }

@@ -45,6 +45,8 @@ import (
 	"github.com/beacon-stack/prism/internal/core/provider"
 	"github.com/beacon-stack/prism/internal/core/quality"
 	"github.com/beacon-stack/prism/internal/core/queue"
+	"github.com/beacon-stack/prism/internal/core/recyclebin"
+	"github.com/beacon-stack/prism/internal/core/removal"
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/seedenforcer"
 	"github.com/beacon-stack/prism/internal/core/stats"
@@ -341,6 +343,30 @@ func run() error {
 	cfSvc := customformat.NewService(queries)
 
 	mmSvc := mediamanagement.NewService(queries)
+	recycleSvc := recyclebin.New(mmSvc, logger)
+	// Files another app (Atlas) marks for removal wait here for a person.
+	// Only tracked files inside a library folder are ever accepted, and an
+	// approved one goes to the recycle bin.
+	removalSvc := removal.NewService(removal.Config{
+		Queries: queries,
+		Roots: func(ctx context.Context) ([]string, error) {
+			libs, err := librarySvc.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			roots := make([]string, 0, len(libs))
+			for _, l := range libs {
+				roots = append(roots, l.RootPath)
+			}
+			return roots, nil
+		},
+		Bin:    recycleSvc,
+		Files:  movieSvc,
+		Logger: logger,
+	})
+	if err := removalSvc.ClearInterrupted(context.Background()); err != nil {
+		logger.Warn("could not reset removals interrupted by a restart", "error", err)
+	}
 	dhSvc := downloadhandling.NewService(queries)
 
 	// MediaInfo scanner
@@ -430,6 +456,7 @@ func run() error {
 	sched.Add(jobs.ActivityPrune(activitySvc, logger))
 	sched.Add(jobs.WatchSync(watchSyncSvc, logger))
 	sched.Add(jobs.AvailabilityRefresh(availabilitySvc, logger))
+	sched.Add(jobs.RecycleBinCleanup(recycleSvc, logger))
 
 	// Pulse integration (optional)
 	cfgrrIntegration, err := pulse.New(cfg.Pulse, cfg.Server.Host, cfg.Server.Port, cfg.Auth.APIKey.Value(), logger)
@@ -517,10 +544,12 @@ func run() error {
 		IndexerService:           indexerSvc,
 		DownloaderService:        downloaderSvc,
 		BlocklistService:         blocklistSvc,
+		RemovalService:           removalSvc,
 		QueueService:             queueSvc,
 		Scheduler:                sched,
 		HealthService:            healthSvc,
 		MediaManagementService:   mmSvc,
+		RecycleBinService:        recycleSvc,
 		DownloadHandlingService:  dhSvc,
 		RadarrImportService:      radarrImportSvc,
 		StatsService:             statsSvc,

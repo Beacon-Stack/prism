@@ -166,3 +166,101 @@ func TestDeleteFile_NotFound(t *testing.T) {
 		t.Errorf("expected ErrFileNotFound, got %v", err)
 	}
 }
+
+// A file that could not be removed from disk keeps its record: dropping
+// it would leave a file on disk that Prism no longer knows of.
+func TestDeleteFile_FromDiskFailureKeepsTheRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove files from a read-only folder")
+	}
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "Heat (1995)")
+	tmpPath := filepath.Join(dir, "movie.mkv")
+	svc, movieID := newFileTestService(t, tmpPath)
+	files, _ := svc.ListFiles(ctx, movieID)
+
+	if err := os.Chmod(dir, 0o555); err != nil { //nolint:gosec // a test folder made read-only
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) }) //nolint:gosec // put back for cleanup
+
+	if err := svc.DeleteFile(ctx, files[0].ID, true); err == nil {
+		t.Fatal("DeleteFile succeeded although the file could not be removed")
+	}
+	if _, err := os.Stat(tmpPath); err != nil {
+		t.Fatalf("file gone: %v", err)
+	}
+	if remaining, _ := svc.ListFiles(ctx, movieID); len(remaining) != 1 {
+		t.Errorf("records after a failed removal = %d; want the record kept", len(remaining))
+	}
+	if m, _ := svc.Get(ctx, movieID); m.Status != "downloaded" {
+		t.Errorf("status = %q; want it unchanged", m.Status)
+	}
+}
+
+// A file already gone from disk is not a failure.
+func TestDeleteFile_FromDiskAlreadyGone(t *testing.T) {
+	ctx := context.Background()
+	tmpPath := filepath.Join(t.TempDir(), "movie.mkv")
+	svc, movieID := newFileTestService(t, tmpPath)
+	files, _ := svc.ListFiles(ctx, movieID)
+	if err := os.Remove(tmpPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteFile(ctx, files[0].ID, true); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	if remaining, _ := svc.ListFiles(ctx, movieID); len(remaining) != 0 {
+		t.Errorf("records = %d; want 0", len(remaining))
+	}
+}
+
+// KeepStatus: the last file going does not set the movie back to wanted.
+func TestDeleteFileWith_KeepStatus(t *testing.T) {
+	ctx := context.Background()
+	tmpPath := filepath.Join(t.TempDir(), "movie.mkv")
+	svc, movieID := newFileTestService(t, tmpPath)
+	files, _ := svc.ListFiles(ctx, movieID)
+
+	if err := svc.DeleteFileWith(ctx, files[0].ID, movie.DeleteFileOptions{KeepStatus: true}); err != nil {
+		t.Fatalf("DeleteFileWith: %v", err)
+	}
+	m, err := svc.Get(ctx, movieID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Status != "downloaded" {
+		t.Errorf("status = %q; want it kept at downloaded", m.Status)
+	}
+	if m.Path != "" {
+		t.Errorf("path = %q; want it cleared, there is no file", m.Path)
+	}
+}
+
+func TestRestoreFile_MakesTheRecordAgain(t *testing.T) {
+	ctx := context.Background()
+	tmpPath := filepath.Join(t.TempDir(), "movie.mkv")
+	svc, movieID := newFileTestService(t, tmpPath)
+	files, _ := svc.ListFiles(ctx, movieID)
+	if err := svc.DeleteFile(ctx, files[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	ed := "Director's Cut"
+	id, err := svc.RestoreFile(ctx, movie.RestoredFile{
+		MovieID: movieID, Path: tmpPath, SizeBytes: 10, QualityJSON: `{"resolution":"2160p"}`,
+		Edition: &ed, MediainfoJSON: `{"x":1}`, ImportedAt: "2026-01-02T03:04:05Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := svc.GetFile(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Path != tmpPath || f.Edition != ed || f.Quality.Resolution != "2160p" || f.MediainfoJSON != `{"x":1}` || f.ImportedAt.Year() != 2026 {
+		t.Errorf("restored record = %+v", f)
+	}
+	if m, _ := svc.Get(ctx, movieID); m.Status != "downloaded" || m.Path != tmpPath {
+		t.Errorf("movie = %q at %q; want downloaded at the file", m.Status, m.Path)
+	}
+}
