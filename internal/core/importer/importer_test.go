@@ -207,6 +207,9 @@ func TestImport_SingleFile(t *testing.T) {
 	if filepath.Ext(cf.Path) != ".mkv" {
 		t.Errorf("movie_file.path extension = %q, want .mkv", filepath.Ext(cf.Path))
 	}
+	if cf.GrabID == nil || *cf.GrabID != "grab-1" {
+		t.Errorf("movie_file.grab_id = %v; want the grab it came from, grab-1", cf.GrabID)
+	}
 
 	us := fq.getUpdatedStatus()
 	if us == nil {

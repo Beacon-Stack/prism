@@ -238,6 +238,7 @@ type MovieFile struct {
 	IndexedAt          string  `json:"indexedAt"`
 	MediainfoJson      string  `json:"mediainfoJson"`
 	MediainfoScannedAt *string `json:"mediainfoScannedAt"`
+	GrabID             *string `json:"grabId"`
 }
 
 type MovieTag struct {

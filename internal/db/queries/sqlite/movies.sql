@@ -82,10 +82,10 @@ DELETE FROM movies WHERE id = ?;
 -- name: CreateMovieFile :one
 INSERT INTO movie_files (
     id, movie_id, path, size_bytes, quality_json,
-    edition, imported_at, indexed_at
+    edition, imported_at, indexed_at, grab_id
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?
+    ?, ?, ?, ?
 )
 RETURNING *;
 

@@ -162,12 +162,12 @@ func (q *Queries) CreateMovie(ctx context.Context, arg CreateMovieParams) (Movie
 const createMovieFile = `-- name: CreateMovieFile :one
 INSERT INTO movie_files (
     id, movie_id, path, size_bytes, quality_json,
-    edition, imported_at, indexed_at
+    edition, imported_at, indexed_at, grab_id
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?
+    ?, ?, ?, ?
 )
-RETURNING id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at
+RETURNING id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id
 `
 
 type CreateMovieFileParams struct {
@@ -179,6 +179,7 @@ type CreateMovieFileParams struct {
 	Edition     *string `json:"edition"`
 	ImportedAt  string  `json:"importedAt"`
 	IndexedAt   string  `json:"indexedAt"`
+	GrabID      *string `json:"grabId"`
 }
 
 func (q *Queries) CreateMovieFile(ctx context.Context, arg CreateMovieFileParams) (MovieFile, error) {
@@ -191,6 +192,7 @@ func (q *Queries) CreateMovieFile(ctx context.Context, arg CreateMovieFileParams
 		arg.Edition,
 		arg.ImportedAt,
 		arg.IndexedAt,
+		arg.GrabID,
 	)
 	var i MovieFile
 	err := row.Scan(
@@ -204,6 +206,7 @@ func (q *Queries) CreateMovieFile(ctx context.Context, arg CreateMovieFileParams
 		&i.IndexedAt,
 		&i.MediainfoJson,
 		&i.MediainfoScannedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
@@ -297,7 +300,7 @@ func (q *Queries) GetMovieByTMDBID(ctx context.Context, tmdbID int64) (Movie, er
 }
 
 const getMovieFile = `-- name: GetMovieFile :one
-SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at FROM movie_files WHERE id = ?
+SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id FROM movie_files WHERE id = ?
 `
 
 func (q *Queries) GetMovieFile(ctx context.Context, id string) (MovieFile, error) {
@@ -314,12 +317,13 @@ func (q *Queries) GetMovieFile(ctx context.Context, id string) (MovieFile, error
 		&i.IndexedAt,
 		&i.MediainfoJson,
 		&i.MediainfoScannedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
 
 const getMovieFileByPath = `-- name: GetMovieFileByPath :one
-SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at FROM movie_files WHERE path = ?
+SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id FROM movie_files WHERE path = ?
 `
 
 func (q *Queries) GetMovieFileByPath(ctx context.Context, path string) (MovieFile, error) {
@@ -336,6 +340,7 @@ func (q *Queries) GetMovieFileByPath(ctx context.Context, path string) (MovieFil
 		&i.IndexedAt,
 		&i.MediainfoJson,
 		&i.MediainfoScannedAt,
+		&i.GrabID,
 	)
 	return i, err
 }
@@ -569,7 +574,7 @@ func (q *Queries) ListMonitoredMoviesWithoutFile(ctx context.Context, arg ListMo
 }
 
 const listMovieFiles = `-- name: ListMovieFiles :many
-SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at FROM movie_files WHERE movie_id = ? ORDER BY imported_at DESC
+SELECT id, movie_id, path, size_bytes, quality_json, edition, imported_at, indexed_at, mediainfo_json, mediainfo_scanned_at, grab_id FROM movie_files WHERE movie_id = ? ORDER BY imported_at DESC
 `
 
 func (q *Queries) ListMovieFiles(ctx context.Context, movieID string) ([]MovieFile, error) {
@@ -592,6 +597,7 @@ func (q *Queries) ListMovieFiles(ctx context.Context, movieID string) ([]MovieFi
 			&i.IndexedAt,
 			&i.MediainfoJson,
 			&i.MediainfoScannedAt,
+			&i.GrabID,
 		); err != nil {
 			return nil, err
 		}
@@ -607,7 +613,7 @@ func (q *Queries) ListMovieFiles(ctx context.Context, movieID string) ([]MovieFi
 }
 
 const listMovieFilesByLibrary = `-- name: ListMovieFilesByLibrary :many
-SELECT mf.id, mf.movie_id, mf.path, mf.size_bytes, mf.quality_json, mf.edition, mf.imported_at, mf.indexed_at, mf.mediainfo_json, mf.mediainfo_scanned_at
+SELECT mf.id, mf.movie_id, mf.path, mf.size_bytes, mf.quality_json, mf.edition, mf.imported_at, mf.indexed_at, mf.mediainfo_json, mf.mediainfo_scanned_at, mf.grab_id
 FROM movie_files mf
 JOIN movies m ON m.id = mf.movie_id
 WHERE m.library_id = ?
@@ -634,6 +640,7 @@ func (q *Queries) ListMovieFilesByLibrary(ctx context.Context, libraryID string)
 			&i.IndexedAt,
 			&i.MediainfoJson,
 			&i.MediainfoScannedAt,
+			&i.GrabID,
 		); err != nil {
 			return nil, err
 		}
