@@ -24,7 +24,6 @@ import (
 type researchDeps struct {
 	grabs interface {
 		GrabByClientItemID(ctx context.Context, clientItemID string) (dbgen.GrabHistory, error)
-		MarkGrabFailed(ctx context.Context, grab dbgen.GrabHistory) error
 	}
 	blocklist interface {
 		Add(ctx context.Context, movieID, releaseGUID, releaseTitle, indexerID, protocol string, size int64, notes string) error
@@ -32,8 +31,10 @@ type researchDeps struct {
 	clients interface {
 		ClientFor(ctx context.Context, configID string) (plugin.DownloadClient, error)
 	}
-	search func(ctx context.Context, movieID string) (*autosearch.Result, error)
-	logger *slog.Logger
+	// replace grabs another release in the stalled grab's place, or leaves
+	// that grab as it was.
+	replace func(ctx context.Context, old dbgen.GrabHistory) (*autosearch.Result, error)
+	logger  *slog.Logger
 }
 
 // researchBody is the answer Haul reads. Pilot answers the same request
@@ -46,13 +47,10 @@ type researchBody struct {
 
 var errNoGrabForHash = errors.New("no grab found for that info hash")
 
-// researchByHash replaces a download that is going nowhere: the release
-// is blocklisted so it is not picked again, its torrent is removed from
-// the download client (what was downloaded stays on disk), the grab is
-// closed as failed, and the movie is searched again.
-//
-// The old grab has to be closed before the search: a movie can have one
-// active grab, and the search would answer "already downloading".
+// researchByHash replaces a download that is going nowhere. The movie is
+// searched first. Only once another release is downloading is the stalled
+// one blocklisted and its torrent removed from the download client (what
+// was downloaded stays on disk). When nothing is found, nothing changes.
 func researchByHash(ctx context.Context, d researchDeps, hash string) (*researchBody, error) {
 	grab, err := d.grabs.GrabByClientItemID(ctx, hash)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -62,42 +60,42 @@ func researchByHash(ctx context.Context, d researchDeps, hash string) (*research
 		return nil, err
 	}
 
+	res, err := d.replace(ctx, grab)
+	if err != nil {
+		return nil, err
+	}
+	out := &researchBody{Result: res.Status, Reason: res.Reason}
+	if res.Status != autosearch.StatusGrabbed {
+		return out, nil
+	}
+	if res.Grab != nil {
+		out.ReleaseTitle = res.Grab.ReleaseTitle
+	}
+
+	// The new release is downloading. Finish the swap even if whoever
+	// asked has stopped waiting, or both torrents would stay.
+	ctx = context.WithoutCancel(ctx)
 	if d.blocklist != nil {
 		err := d.blocklist.Add(ctx, grab.MovieID, grab.ReleaseGuid, grab.ReleaseTitle,
 			dbutil.NullStringValue(grab.IndexerID), grab.Protocol, grab.Size,
 			"stalled in the download client; a person asked for another release")
 		if err != nil && !errors.Is(err, blocklist.ErrAlreadyBlocklisted) {
-			return nil, err
+			d.logger.WarnContext(ctx, "research: could not blocklist the stalled release", "release", grab.ReleaseTitle, "error", err)
 		}
 	}
-
-	// A torrent that is already gone, or a client that does not answer,
-	// must not stop the search for a replacement.
 	if d.clients != nil && grab.DownloadClientID != nil && grab.ClientItemID != nil {
 		client, err := d.clients.ClientFor(ctx, *grab.DownloadClientID)
 		if err == nil {
 			err = client.Remove(ctx, *grab.ClientItemID, false)
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, plugin.ErrItemNotFound) {
 			d.logger.WarnContext(ctx, "research: the stalled download could not be removed from its client",
 				"release", grab.ReleaseTitle, "error", err)
+			out.Reason = "the stalled download could not be removed from its client: " + err.Error()
 		}
 	}
-
-	if err := d.grabs.MarkGrabFailed(ctx, grab); err != nil {
-		return nil, err
-	}
-
-	res, err := d.search(ctx, grab.MovieID)
-	if err != nil {
-		return nil, err
-	}
-	out := &researchBody{Result: res.Status, Reason: res.Reason}
-	if res.Grab != nil {
-		out.ReleaseTitle = res.Grab.ReleaseTitle
-	}
-	d.logger.InfoContext(ctx, "research: looked for another release",
-		"blocked", grab.ReleaseTitle, "result", out.Result, "now", out.ReleaseTitle, "reason", out.Reason)
+	d.logger.InfoContext(ctx, "research: swapped a stalled download",
+		"removed", grab.ReleaseTitle, "grabbed", out.ReleaseTitle)
 	return out, nil
 }
 
@@ -116,7 +114,7 @@ func registerResearchRoute(api huma.API, d researchDeps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/grabs/by-hash/{hash}/research",
 		Summary:     "Replace a stalled download with another release",
-		Description: "Finds the grab by its torrent's info hash, blocklists that release, removes the torrent from the download client (downloaded data stays on disk), then searches the movie again and grabs the best other release. 404 when no grab has that hash.",
+		Description: "Finds the grab by its torrent's info hash and searches the movie for the best other release. Once that is in the download client, the stalled release is blocklisted and its torrent removed (downloaded data stays on disk). When nothing is found, nothing changes. 404 when no grab has that hash.",
 		Tags:        []string{"Releases"},
 	}, func(ctx context.Context, in *input) (*output, error) {
 		body, err := researchByHash(ctx, d, in.Hash)

@@ -27,6 +27,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/seedcheck"
 	"github.com/beacon-stack/prism/internal/core/tag"
 	"github.com/beacon-stack/prism/internal/core/titlematch"
+	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
 	"github.com/beacon-stack/prism/pkg/plugin"
 )
@@ -156,6 +157,26 @@ func NewService(
 // Works on both monitored and unmonitored movies (explicit user action). A
 // held movie is skipped: a person asking for it ends the hold first.
 func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, error) {
+	return s.searchMovie(ctx, movieID, nil)
+}
+
+// ReplaceGrab searches old's movie for another release and grabs it in
+// old's place. old is closed as failed only once the new release is in
+// the download client; on any other result it is left as it was. Removing
+// old's download from its client is up to the caller.
+func (s *Service) ReplaceGrab(ctx context.Context, old dbgen.GrabHistory) (*Result, error) {
+	active, err := s.indexerSvc.ActiveGrabForMovie(ctx, old.MovieID)
+	if err != nil {
+		return nil, err
+	}
+	if active != nil && active.ID != old.ID {
+		return &Result{MovieID: old.MovieID, Status: StatusSkipped, Reason: "already downloading another release: " + active.ReleaseTitle}, nil
+	}
+	return s.searchMovie(ctx, old.MovieID, &old)
+}
+
+// searchMovie is SearchMovie, or ReplaceGrab when replacing is set.
+func (s *Service) searchMovie(ctx context.Context, movieID string, replacing *dbgen.GrabHistory) (*Result, error) {
 	// 1. Fetch the movie.
 	mov, err := s.movieSvc.Get(ctx, movieID)
 	if err != nil {
@@ -269,8 +290,23 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 		currentEdition = bestFileEdition(files)
 	}
 
+	// A caller that stopped waiting was told nothing came of this; with a
+	// download to replace, that has to stay true. Past this point the swap
+	// is finished whether or not anyone is waiting.
+	if replacing != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	}
+
 	// 6. Iterate candidates (sorted best→worst), try each.
 	for _, r := range results {
+		// The release being replaced, under this GUID or another indexer's.
+		if replacing != nil && (r.GUID == replacing.ReleaseGuid || blocklist.SameTitle(r.Title, replacing.ReleaseTitle)) {
+			continue
+		}
+
 		// Skip releases tagged by safety filters (min seeders, etc.).
 		// The manual-search UI lets users override these; auto-grab does
 		// not — it picks the next viable candidate instead.
@@ -362,6 +398,13 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 			continue
 		}
 
+		// The same torrent under another title: the client still has one
+		// torrent, so there is nothing to swap to.
+		if replacing != nil && itemID != "" && strings.EqualFold(itemID, dbutil.NullStringValue(replacing.ClientItemID)) {
+			s.logger.Info("auto-search: candidate is the stalled torrent itself, trying next", "movie_id", movieID, "release", r.Title)
+			continue
+		}
+
 		// Log any quality conflicts (warn-only — does not block the grab).
 		if currentQuality != nil {
 			conflicts := conflict.Compare(*currentQuality, r.Quality, currentEdition, r.Edition)
@@ -398,7 +441,21 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 
 		// Record grab in history. The unique partial index on grab_history
 		// prevents duplicate active grabs for the same movie.
+		// A movie has one active grab, so the one being replaced is closed
+		// first, and opened again if the new one can't be recorded.
+		if replacing != nil {
+			if err := s.indexerSvc.MarkGrabFailed(ctx, *replacing); err != nil {
+				s.takeBack(ctx, dcID, itemID)
+				return nil, fmt.Errorf("closing the grab being replaced: %w", err)
+			}
+		}
 		history, grabErr := s.indexerSvc.Grab(ctx, movieID, r.IndexerID, r.Release, dcID, itemID, string(breakdownJSON))
+		if grabErr != nil && replacing != nil {
+			s.takeBack(ctx, dcID, itemID)
+			if err := s.indexerSvc.RestoreGrab(ctx, *replacing); err != nil {
+				s.logger.Warn("auto-search: could not reopen the grab being replaced", "grab_id", replacing.ID, "error", err)
+			}
+		}
 		if grabErr != nil {
 			// If this is a unique constraint violation, another grab is active.
 			if isUniqueViolation(grabErr) {
@@ -447,6 +504,21 @@ func (s *Service) SearchMovie(ctx context.Context, movieID string) (*Result, err
 		Status:  StatusNoMatch,
 		Reason:  "no releases satisfy quality profile",
 	}, nil
+}
+
+// takeBack removes a download just added, when it could not be recorded.
+// Files are kept: the stalled download may share its folder.
+func (s *Service) takeBack(ctx context.Context, clientID, itemID string) {
+	if clientID == "" || itemID == "" {
+		return
+	}
+	client, err := s.downloaderSvc.ClientFor(ctx, clientID)
+	if err == nil {
+		err = client.Remove(ctx, itemID, false)
+	}
+	if err != nil {
+		s.logger.Warn("auto-search: could not take an unrecorded download back out of its client", "item_id", itemID, "error", err)
+	}
 }
 
 // ExplainResult holds the dry-run decisions for all candidate releases.
