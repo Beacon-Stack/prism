@@ -43,12 +43,10 @@ type researchEnv struct {
 	clients *fakeClients
 	movie   dbgen.Movie
 	grab    dbgen.GrabHistory
-	// searched holds the movie ids searched, and how the stalled grab
-	// stood at that moment.
-	searched       []string
-	statusAtSearch string
-	answer         *autosearch.Result
-	deps           researchDeps
+	// searched holds the movie ids searched.
+	searched []string
+	answer   *autosearch.Result
+	deps     researchDeps
 }
 
 // newResearchEnv seeds one movie whose only grab is a stalled torrent.
@@ -77,10 +75,10 @@ func newResearchEnv(t *testing.T) *researchEnv {
 	}
 	e.deps = researchDeps{
 		grabs: grabsWithClient{e.grabs, &e.grab}, blocklist: e.blocked, clients: e.clients,
-		search: func(ctx context.Context, movieID string) (*autosearch.Result, error) {
-			e.searched = append(e.searched, movieID)
-			if row, err := q.GetGrabByID(ctx, e.grab.ID); err == nil {
-				e.statusAtSearch = row.DownloadStatus
+		replace: func(ctx context.Context, old dbgen.GrabHistory) (*autosearch.Result, error) {
+			e.searched = append(e.searched, old.MovieID)
+			if len(e.clients.removed) != 0 {
+				t.Error("the stalled torrent was removed before another release was found")
 			}
 			return e.answer, nil
 		},
@@ -130,11 +128,6 @@ func TestResearchByHash_ReplacesTheStalledDownload(t *testing.T) {
 	if len(e.searched) != 1 || e.searched[0] != e.movie.ID {
 		t.Errorf("searched %v; want the grab's movie", e.searched)
 	}
-	// A movie has one active grab: searched while the old one was still
-	// open, the answer would be "already downloading".
-	if e.statusAtSearch != "failed" {
-		t.Errorf("the stalled grab was %q when the search ran; want failed", e.statusAtSearch)
-	}
 }
 
 func TestResearchByHash_UnknownHashTouchesNothing(t *testing.T) {
@@ -148,7 +141,8 @@ func TestResearchByHash_UnknownHashTouchesNothing(t *testing.T) {
 	}
 }
 
-func TestResearchByHash_NothingBetterIsSaidPlainly(t *testing.T) {
+// When nothing better is found the stalled download stays as it was.
+func TestResearchByHash_NothingBetterChangesNothing(t *testing.T) {
 	e := newResearchEnv(t)
 	e.answer = &autosearch.Result{MovieID: e.movie.ID, Status: autosearch.StatusNoMatch, Reason: "no releases found from any indexer"}
 	body, err := researchByHash(context.Background(), e.deps, stalledHash)
@@ -157,6 +151,12 @@ func TestResearchByHash_NothingBetterIsSaidPlainly(t *testing.T) {
 	}
 	if body.Result != "no_match" || body.Reason == "" || body.ReleaseTitle != "" {
 		t.Errorf("body = %+v", body)
+	}
+	if len(e.clients.removed) != 0 {
+		t.Errorf("removed %v from the client; want the stalled torrent kept", e.clients.removed)
+	}
+	if blocked, _ := e.blocked.IsBlocklisted(context.Background(), "guid-stalled"); blocked {
+		t.Error("the stalled release was blocklisted though nothing replaced it")
 	}
 }
 

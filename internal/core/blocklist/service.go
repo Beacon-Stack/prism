@@ -99,6 +99,13 @@ func (s *Service) IsBlocked(ctx context.Context, movieID, releaseGUID, releaseTi
 	return false, nil
 }
 
+// SameTitle reports whether two release titles name the same release,
+// whatever separators their indexers write them with.
+func SameTitle(a, b string) bool {
+	key := titleKey(a)
+	return key != "" && key == titleKey(b)
+}
+
 // titleKey reduces a release title to its letters and digits, lowercased.
 // Indexers write one release as "A.Film.2020-GRP" and "A Film 2020 GRP".
 func titleKey(title string) string {

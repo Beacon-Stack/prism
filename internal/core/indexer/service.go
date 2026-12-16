@@ -482,6 +482,14 @@ func (s *Service) MarkGrabFailed(ctx context.Context, grab dbgen.GrabHistory) er
 	})
 }
 
+// RestoreGrab puts back the status grab had when it was read, undoing
+// MarkGrabFailed.
+func (s *Service) RestoreGrab(ctx context.Context, grab dbgen.GrabHistory) error {
+	return s.q.UpdateGrabStatus(ctx, dbgen.UpdateGrabStatusParams{
+		ID: grab.ID, DownloadStatus: grab.DownloadStatus, DownloadedBytes: grab.DownloadedBytes,
+	})
+}
+
 // GrabHistory returns the grab history for a movie, newest first.
 func (s *Service) GrabHistory(ctx context.Context, movieID string) ([]dbgen.GrabHistory, error) {
 	return s.q.ListGrabHistoryByMovie(ctx, movieID)
