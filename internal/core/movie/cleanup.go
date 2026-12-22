@@ -185,6 +185,7 @@ func (s *Service) Cleanup(ctx context.Context, movieID string, paths []string, b
 			if errors.Is(err, recyclebin.ErrNoBin) {
 				return res, err
 			}
+			s.logger.WarnContext(ctx, "clutter could not be moved to the recycle bin", "movie_id", movieID, "path", p, "error", err)
 			res.Failed = append(res.Failed, CleanupFailure{Path: p, Reason: err.Error()})
 			continue
 		}

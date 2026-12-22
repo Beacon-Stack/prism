@@ -4,7 +4,9 @@ package mediamanagement
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -80,10 +82,44 @@ func (s *Service) validateRecycleBin(ctx context.Context, st *Settings) error {
 	return nil
 }
 
+// usableFolder makes the recycle bin folder when it is not there and
+// checks that a file can be written in it.
+func usableFolder(dir string) error {
+	cannot := func(what string, err error) error {
+		reason := err.Error()
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			reason = pathErr.Err.Error()
+		}
+		return &ValidationError{fmt.Sprintf("Prism cannot %s the recycle bin folder %s: %s. Make the folder and let the user Prism runs as write to it, or choose another folder", what, dir, reason)}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a media folder; others in the group read it
+		return cannot("make", err)
+	}
+	probe, err := os.CreateTemp(dir, ".prism-write-check-*")
+	if err != nil {
+		return cannot("write to", err)
+	}
+	_ = probe.Close()
+	_ = os.Remove(probe.Name())
+	return nil
+}
+
 // Update persists new settings and returns the saved values.
 func (s *Service) Update(ctx context.Context, settings Settings) (Settings, error) {
 	if err := s.validateRecycleBin(ctx, &settings); err != nil {
 		return Settings{}, err
+	}
+	// A newly chosen folder is tried at once, so that a folder Prism
+	// cannot write to is turned down here and not at the first removal.
+	// One that was already saved is not tried again: a share that is
+	// briefly away must not block saving another setting.
+	if settings.RecycleBinPath != "" {
+		if current, err := s.Get(ctx); err != nil || current.RecycleBinPath != settings.RecycleBinPath {
+			if err := usableFolder(settings.RecycleBinPath); err != nil {
+				return Settings{}, err
+			}
+		}
 	}
 	row, err := s.q.UpdateMediaManagement(ctx, dbgen.UpdateMediaManagementParams{
 		RenameMovies:           settings.RenameMovies,
