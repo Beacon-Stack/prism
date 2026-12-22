@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,6 +34,11 @@ type RenamePreviewItem struct {
 type RenameSettings struct {
 	Format           string
 	ColonReplacement renamer.ColonReplacement
+	// FolderFormat names a movie's folder; the library's own format,
+	// when it has one, is used in its place.
+	FolderFormat string
+	// Scope is what may change. Empty means the file name only.
+	Scope RenameScope
 }
 
 // SetRenameFunc replaces the function used to rename files on disk. Intended
@@ -310,33 +316,90 @@ func (s *Service) AttachFile(ctx context.Context, movieID, filePath string, size
 	return do(s.q)
 }
 
-// RenameFiles computes the standard-format destination filename for every file
-// belonging to movieID using the supplied settings. Files whose current name
-// already matches the computed name are skipped.
+// RenameScope says what a rename may change.
+type RenameScope string
+
+const (
+	// RenameFile changes the file's name and leaves it in its folder.
+	RenameFile RenameScope = "file"
+	// RenameFolder changes the movie's folder and leaves file names alone.
+	RenameFolder RenameScope = "folder"
+	// RenameBoth changes both.
+	RenameBoth RenameScope = "both"
+)
+
+// FolderMove is a folder renamed as a whole, with everything in it.
+type FolderMove struct {
+	OldPath string
+	NewPath string
+}
+
+// RenameResult is what a rename did, or on a dry run would do.
+type RenameResult struct {
+	Items []RenamePreviewItem
+	// Folders renamed as a whole. Every file below one moved with it,
+	// tracked or not (subtitles, artwork).
+	Folders []FolderMove
+}
+
+// videoExtensions are the files that make a folder "hold a video".
+var videoExtensions = map[string]bool{
+	".mkv": true, ".mp4": true, ".avi": true, ".mov": true,
+	".wmv": true, ".m4v": true, ".ts": true, ".webm": true,
+	".m2ts": true, ".mpg": true, ".mpeg": true, ".flv": true,
+}
+
+// RenameFiles renames the files of a movie to the standard file name,
+// leaving each in its folder. See Rename.
+func (s *Service) RenameFiles(ctx context.Context, movieID string, settings RenameSettings, dryRun bool) ([]RenamePreviewItem, error) {
+	settings.Scope = RenameFile
+	res, err := s.Rename(ctx, movieID, settings, dryRun)
+	return res.Items, err
+}
+
+// Rename brings the files of movieID to the configured names. What may
+// change is settings.Scope: the file name, the movie's folder, or both.
 //
-// If dryRun is true, no disk or DB operations are performed; the returned slice
-// describes what would happen. If dryRun is false, each file is renamed on disk
-// and the DB record is updated. Errors for individual files are logged and
-// skipped; a combined error is returned if any file could not be renamed.
+// The folder a movie belongs in is <library>/<folder format>. A file is
+// brought there in one of two ways:
+//
+//   - Its folder sits directly in the library and holds no other movie:
+//     the folder itself is renamed, and everything in it (subtitles,
+//     artwork, extras) goes along.
+//   - It lies loose in the library folder: it is moved into the movie's
+//     folder, which is made when missing.
+//
+// Any other file keeps its folder: one in a folder shared with another
+// movie, or nested more deeply. Nothing is ever overwritten.
+//
+// If dryRun is true nothing on disk or in the database changes and the
+// result says what would happen. Otherwise each step that fails is
+// logged and skipped, the result holds what was done (a file's NewPath
+// is where it is now), and a combined error is returned.
 //
 // Returns ErrNotFound if the movie does not exist.
-func (s *Service) RenameFiles(ctx context.Context, movieID string, settings RenameSettings, dryRun bool) ([]RenamePreviewItem, error) {
+func (s *Service) Rename(ctx context.Context, movieID string, settings RenameSettings, dryRun bool) (RenameResult, error) {
+	var res RenameResult
 	movie, err := s.q.GetMovie(ctx, movieID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
+			return res, ErrNotFound
 		}
-		return nil, fmt.Errorf("fetching movie %q: %w", movieID, err)
+		return res, fmt.Errorf("fetching movie %q: %w", movieID, err)
 	}
 
 	files, err := s.q.ListMovieFiles(ctx, movieID)
 	if err != nil {
-		return nil, fmt.Errorf("listing files for movie %q: %w", movieID, err)
+		return res, fmt.Errorf("listing files for movie %q: %w", movieID, err)
 	}
 	if len(files) == 0 {
-		return nil, nil
+		return res, nil
 	}
 
+	scope := settings.Scope
+	if scope == "" {
+		scope = RenameFile
+	}
 	format := settings.Format
 	if format == "" {
 		format = renamer.DefaultFileFormat
@@ -352,7 +415,41 @@ func (s *Service) RenameFiles(ctx context.Context, movieID string, settings Rena
 		Year:          int(movie.Year),
 	}
 
-	var items []RenamePreviewItem
+	// Which folders move as a whole, and where loose files go.
+	moves := map[string]string{} // old folder -> new folder
+	root, target := "", ""
+	if scope != RenameFile {
+		root, target, err = s.movieFolder(ctx, movie, settings, rm)
+		if err != nil {
+			return res, err
+		}
+		if target != "" {
+			for _, f := range files {
+				dir := filepath.Dir(f.Path)
+				if _, seen := moves[dir]; seen || dir == target || filepath.Dir(dir) != root {
+					continue
+				}
+				if s.folderIsOnlyThisMovie(ctx, dir, movie, files) {
+					moves[dir] = target
+				}
+			}
+		}
+	}
+	for old, to := range moves {
+		res.Folders = append(res.Folders, FolderMove{OldPath: old, NewPath: to})
+	}
+	sort.Slice(res.Folders, func(i, j int) bool { return res.Folders[i].OldPath < res.Folders[j].OldPath })
+
+	// afterFolder is where a file is once its folder has moved.
+	afterFolder := func(path string) string {
+		for old, to := range moves {
+			if strings.HasPrefix(path, old+string(filepath.Separator)) {
+				return to + path[len(old):]
+			}
+		}
+		return path
+	}
+
 	for _, f := range files {
 		var qual plugin.Quality
 		_ = json.Unmarshal([]byte(f.QualityJson), &qual)
@@ -363,83 +460,192 @@ func (s *Service) RenameFiles(ctx context.Context, movieID string, settings Rena
 			fileRM.Edition = *f.Edition
 		}
 
-		ext := filepath.Ext(f.Path)
-		newFilename := renamer.ApplyWithOptions(format, fileRM, qual, colon) + ext
-		newPath := filepath.Join(filepath.Dir(f.Path), newFilename)
-
+		newPath := afterFolder(f.Path)
+		if target != "" && filepath.Dir(f.Path) == root {
+			newPath = filepath.Join(target, filepath.Base(f.Path))
+		}
+		if scope != RenameFolder {
+			newPath = filepath.Join(filepath.Dir(newPath), renamer.ApplyWithOptions(format, fileRM, qual, colon)+filepath.Ext(f.Path))
+		}
 		if newPath == f.Path {
 			continue // already correctly named
 		}
-		items = append(items, RenamePreviewItem{
-			FileID:  f.ID,
-			OldPath: f.Path,
-			NewPath: newPath,
-		})
+		res.Items = append(res.Items, RenamePreviewItem{FileID: f.ID, OldPath: f.Path, NewPath: newPath})
 	}
 
-	if dryRun || len(items) == 0 {
-		return items, nil
+	if dryRun || len(res.Items) == 0 {
+		return res, nil
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	var errs []string
-	var done []RenamePreviewItem
-
-	for _, item := range items {
-		if _, statErr := os.Stat(item.NewPath); statErr == nil {
-			// Target already exists — skip to avoid clobbering.
-			s.logger.WarnContext(ctx, "rename skipped: target path already exists",
-				slog.String("old", item.OldPath),
-				slog.String("new", item.NewPath),
-			)
-			errs = append(errs, fmt.Sprintf("target exists: %s", item.NewPath))
-			continue
+	fail := func(msg string, old, to string, cause error) {
+		s.logger.ErrorContext(ctx, msg, slog.String("old", old), slog.String("new", to), slog.Any("error", cause))
+		errs = append(errs, cause.Error())
+	}
+	// record notes in the database, and tells Morse, that a file is at
+	// to. It reports whether the database took it.
+	record := func(item RenamePreviewItem, from, to string) bool {
+		if dbErr := s.q.UpdateMovieFilePath(ctx, dbgen.UpdateMovieFilePathParams{Path: to, ID: item.FileID}); dbErr != nil {
+			fail("failed to update movie_files path after rename", from, to, dbErr)
+			return false
 		}
-
-		if renameErr := s.renameFile(item.OldPath, item.NewPath); renameErr != nil {
-			s.logger.ErrorContext(ctx, "rename failed",
-				slog.String("old", item.OldPath),
-				slog.String("new", item.NewPath),
-				slog.Any("error", renameErr),
-			)
-			errs = append(errs, renameErr.Error())
-			continue
-		}
-
-		if dbErr := s.q.UpdateMovieFilePath(ctx, dbgen.UpdateMovieFilePathParams{
-			Path: item.NewPath,
-			ID:   item.FileID,
-		}); dbErr != nil {
-			s.logger.ErrorContext(ctx, "failed to update movie_files path after rename",
-				slog.String("file_id", item.FileID),
-				slog.Any("error", dbErr),
-			)
-			errs = append(errs, dbErr.Error())
-			continue
-		}
-		s.subs.Moved(item.OldPath, item.NewPath)
-
-		// Keep movies.path in sync if this file's old path matches it.
-		if movie.Path != nil && *movie.Path == item.OldPath {
-			if _, pathErr := s.q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{
-				Path:      ptrString(item.NewPath),
-				UpdatedAt: now,
-				ID:        movieID,
+		s.subs.Moved(from, to)
+		// Keep movies.path in sync if it names this file.
+		if movie.Path != nil && *movie.Path == from {
+			if updated, pathErr := s.q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{
+				Path: ptrString(to), UpdatedAt: now, ID: movieID,
 			}); pathErr != nil {
 				s.logger.WarnContext(ctx, "failed to sync movies.path after rename",
-					slog.String("movie_id", movieID),
-					slog.Any("error", pathErr),
-				)
+					slog.String("movie_id", movieID), slog.Any("error", pathErr))
+			} else {
+				movie = updated
 			}
 		}
+		return true
+	}
 
+	// Folders first. Where each file is now is kept in at, so a later
+	// failure still leaves the database saying where things are.
+	at := make(map[string]string, len(res.Items))
+	for _, item := range res.Items {
+		at[item.FileID] = item.OldPath
+	}
+	var moved []FolderMove
+	stuck := map[string]bool{} // folders that could not be moved
+	for _, fm := range res.Folders {
+		if _, statErr := os.Lstat(fm.NewPath); statErr == nil {
+			fail("rename skipped: target folder already exists", fm.OldPath, fm.NewPath,
+				fmt.Errorf("target folder exists: %s", fm.NewPath))
+			stuck[fm.OldPath] = true
+			continue
+		}
+		if renameErr := s.renameFile(fm.OldPath, fm.NewPath); renameErr != nil {
+			fail("folder rename failed", fm.OldPath, fm.NewPath, renameErr)
+			stuck[fm.OldPath] = true
+			continue
+		}
+		moved = append(moved, fm)
+		for _, item := range res.Items {
+			if strings.HasPrefix(item.OldPath, fm.OldPath+string(filepath.Separator)) {
+				to := fm.NewPath + item.OldPath[len(fm.OldPath):]
+				if record(item, item.OldPath, to) {
+					at[item.FileID] = to
+				}
+			}
+		}
+	}
+	res.Folders = moved
+
+	var done []RenamePreviewItem
+	for _, item := range res.Items {
+		from := at[item.FileID]
+		inStuck := false
+		for old := range stuck {
+			inStuck = inStuck || strings.HasPrefix(item.OldPath, old+string(filepath.Separator))
+		}
+		switch {
+		case inStuck:
+			// Its folder stayed, so the name it was promised is not on offer.
+			continue
+		case from == item.NewPath:
+			done = append(done, item)
+			continue
+		}
+		keep := func() {
+			// What happened to it so far still counts.
+			if from != item.OldPath {
+				done = append(done, RenamePreviewItem{FileID: item.FileID, OldPath: item.OldPath, NewPath: from})
+			}
+		}
+		if _, statErr := os.Lstat(item.NewPath); statErr == nil {
+			// Target already exists — skip to avoid clobbering.
+			fail("rename skipped: target path already exists", from, item.NewPath, fmt.Errorf("target exists: %s", item.NewPath))
+			keep()
+			continue
+		}
+		if dir := filepath.Dir(item.NewPath); dir != filepath.Dir(from) {
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+				fail("could not make the movie's folder", from, item.NewPath, mkErr)
+				keep()
+				continue
+			}
+		}
+		if renameErr := s.renameFile(from, item.NewPath); renameErr != nil {
+			fail("rename failed", from, item.NewPath, renameErr)
+			keep()
+			continue
+		}
+		if !record(item, from, item.NewPath) {
+			keep()
+			continue
+		}
 		done = append(done, item)
 	}
+	res.Items = done
 
 	if len(errs) > 0 {
-		return done, fmt.Errorf("rename: %d file(s) failed: %s", len(errs), strings.Join(errs, "; "))
+		return res, fmt.Errorf("rename: %d step(s) failed: %s", len(errs), strings.Join(errs, "; "))
 	}
-	return done, nil
+	return res, nil
+}
+
+// movieFolder returns the library folder of a movie and the folder the
+// movie belongs in. target is empty when the folder format gives no
+// name or the name would leave the library.
+func (s *Service) movieFolder(ctx context.Context, movie dbgen.Movie, settings RenameSettings, rm renamer.Movie) (root, target string, err error) {
+	lib, err := s.q.GetLibrary(ctx, movie.LibraryID)
+	if err != nil {
+		return "", "", fmt.Errorf("loading library %q: %w", movie.LibraryID, err)
+	}
+	// The library's own format wins, as it does on import.
+	format := settings.FolderFormat
+	if lib.FolderFormat != nil && *lib.FolderFormat != "" {
+		format = *lib.FolderFormat
+	}
+	if format == "" {
+		format = renamer.DefaultFolderFormat
+	}
+	root = filepath.Clean(lib.RootPath)
+	name := renamer.FolderName(format, rm)
+	if name == "" || name == "." || name == ".." {
+		return root, "", nil
+	}
+	return root, filepath.Join(root, name), nil
+}
+
+// folderIsOnlyThisMovie reports whether dir can be renamed for movie
+// without taking another title along: no other movie has a file under
+// it, and it holds no video directly that is not one of this movie's
+// files. A folder that cannot be read is treated as shared.
+func (s *Service) folderIsOnlyThisMovie(ctx context.Context, dir string, movie dbgen.Movie, files []dbgen.MovieFile) bool {
+	prefix := dir + string(filepath.Separator)
+	inLibrary, err := s.q.ListMovieFilesByLibrary(ctx, movie.LibraryID)
+	if err != nil {
+		return false
+	}
+	for _, f := range inLibrary {
+		if f.MovieID != movie.ID && strings.HasPrefix(f.Path, prefix) {
+			return false
+		}
+	}
+	mine := make(map[string]bool, len(files))
+	for _, f := range files {
+		mine[f.Path] = true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !videoExtensions[strings.ToLower(filepath.Ext(e.Name()))] {
+			continue
+		}
+		if !mine[filepath.Join(dir, e.Name())] {
+			return false
+		}
+	}
+	return true
 }
 
 // rowToFileInfo converts a DB movie_files row into the FileInfo domain type.
