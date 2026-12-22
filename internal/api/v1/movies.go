@@ -15,6 +15,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/mediainfo"
 	"github.com/beacon-stack/prism/internal/core/mediamanagement"
 	"github.com/beacon-stack/prism/internal/core/movie"
+	"github.com/beacon-stack/prism/internal/core/recyclebin"
 	"github.com/beacon-stack/prism/internal/core/renamer"
 	"github.com/beacon-stack/prism/internal/core/tag"
 	"github.com/beacon-stack/prism/internal/core/watchsync"
@@ -752,6 +753,57 @@ func RegisterMovieFileRoutes(api huma.API, svc *movie.Service, mmSvc *mediamanag
 		out.Body.Folders = make([]renameFolderBody, len(res.Folders))
 		for i, f := range res.Folders {
 			out.Body.Folders[i] = renameFolderBody{OldPath: f.OldPath, NewPath: f.NewPath}
+		}
+		return out, nil
+	})
+}
+
+type cleanupMovieInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Paths []string `json:"paths" minItems:"1" maxItems:"5000" doc:"Absolute paths of the files to remove, all inside the movie's own folder"`
+	}
+}
+
+type cleanupFailureBody struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+type cleanupMovieOutput struct {
+	Body struct {
+		Removed []string             `json:"removed" doc:"Files moved to the recycle bin"`
+		Failed  []cleanupFailureBody `json:"failed" doc:"Files that passed every check and still could not be moved"`
+	}
+}
+
+// RegisterMovieCleanupRoutes registers the clean-up of a movie's folder.
+func RegisterMovieCleanupRoutes(api huma.API, svc *movie.Service, bin movie.Recycler) {
+	huma.Register(api, huma.Operation{
+		OperationID: "cleanup-movie-folder",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/movies/{id}/cleanup",
+		Summary:     "Move named clutter in a movie's own folder to the recycle bin",
+		Description: "For release notes, sample clips, packed archives and screenshots left beside a movie. The caller names the files. Every one is checked first, and one that fails refuses the whole request before anything is moved: it must be a regular file inside a folder directly in the library that holds no other movie's file, not a file of any movie, not a subtitle, and a video only when its name or folder says it is a sample. Files go to the recycle bin; without one the request is refused. Folders left empty inside the movie's folder are removed.",
+		Tags:        []string{"Movies"},
+	}, func(ctx context.Context, input *cleanupMovieInput) (*cleanupMovieOutput, error) {
+		res, err := svc.Cleanup(ctx, input.ID, input.Body.Paths, bin)
+		var refused *movie.CleanupRefusedError
+		switch {
+		case errors.Is(err, movie.ErrNotFound):
+			return nil, huma.Error404NotFound("movie not found")
+		case errors.Is(err, recyclebin.ErrNoBin):
+			return nil, huma.Error422UnprocessableEntity("no recycle bin folder is set. Set one in Settings > Media Management first: Prism moves removed files there and never deletes them outright")
+		case errors.As(err, &refused):
+			return nil, huma.Error422UnprocessableEntity("nothing was removed: " + refused.Error())
+		case err != nil:
+			return nil, huma.NewError(http.StatusInternalServerError, "clean-up failed", err)
+		}
+		out := &cleanupMovieOutput{}
+		out.Body.Removed = append([]string{}, res.Removed...)
+		out.Body.Failed = make([]cleanupFailureBody, len(res.Failed))
+		for i, f := range res.Failed {
+			out.Body.Failed[i] = cleanupFailureBody{Path: f.Path, Reason: f.Reason}
 		}
 		return out, nil
 	})
