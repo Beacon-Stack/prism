@@ -29,15 +29,23 @@ type renamePreviewItemBody struct {
 	NewPath string `json:"new_path"`
 }
 
+type renameFolderBody struct {
+	OldPath string `json:"old_path"`
+	NewPath string `json:"new_path"`
+}
+
 type renameMovieInput struct {
 	ID     string `path:"id"`
 	DryRun bool   `query:"dry_run"`
+	Scope  string `query:"scope" enum:"file,folder,both" default:"file" doc:"What may change. file: the file's name, in the folder it is in. folder: the movie's folder, file names untouched. both: both"`
 }
 
 type renameMovieOutput struct {
 	Body struct {
 		DryRun  bool                    `json:"dry_run"`
-		Renamed []renamePreviewItemBody `json:"renamed"`
+		Scope   string                  `json:"scope" doc:"The scope that was applied"`
+		Renamed []renamePreviewItemBody `json:"renamed" doc:"Tracked files and where each is (or would be) now"`
+		Folders []renameFolderBody      `json:"folders" doc:"Folders renamed as a whole. Everything in one moved with it, files Prism does not track included"`
 	}
 }
 
@@ -704,7 +712,8 @@ func RegisterMovieFileRoutes(api huma.API, svc *movie.Service, mmSvc *mediamanag
 		OperationID: "rename-movie-files",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/movies/{id}/rename",
-		Summary:     "Rename movie files to the configured standard format",
+		Summary:     "Rename movie files, the movie's folder, or both to the configured formats",
+		Description: "With scope=folder or both, a movie's folder directly in the library is renamed as a whole when it holds no other movie, and a file lying loose in the library folder is moved into the movie's folder. A file in a folder shared with another movie keeps its folder. Nothing is overwritten.",
 		Tags:        []string{"Movies"},
 	}, func(ctx context.Context, input *renameMovieInput) (*renameMovieOutput, error) {
 		mm, err := mmSvc.Get(ctx)
@@ -715,9 +724,13 @@ func RegisterMovieFileRoutes(api huma.API, svc *movie.Service, mmSvc *mediamanag
 		settings := movie.RenameSettings{
 			Format:           mm.StandardMovieFormat,
 			ColonReplacement: renamer.ColonReplacement(mm.ColonReplacement),
+			FolderFormat:     mm.MovieFolderFormat,
+			Scope:            movie.RenameScope(input.Scope),
 		}
 
-		items, err := svc.RenameFiles(ctx, input.ID, settings, input.DryRun)
+		// A rename that stopped part-way still answers 422; what it did
+		// is in the server log.
+		res, err := svc.Rename(ctx, input.ID, settings, input.DryRun)
 		if err != nil {
 			if errors.Is(err, movie.ErrNotFound) {
 				return nil, huma.Error404NotFound("movie not found")
@@ -727,13 +740,18 @@ func RegisterMovieFileRoutes(api huma.API, svc *movie.Service, mmSvc *mediamanag
 
 		out := &renameMovieOutput{}
 		out.Body.DryRun = input.DryRun
-		out.Body.Renamed = make([]renamePreviewItemBody, len(items))
-		for i, item := range items {
+		out.Body.Scope = string(settings.Scope)
+		out.Body.Renamed = make([]renamePreviewItemBody, len(res.Items))
+		for i, item := range res.Items {
 			out.Body.Renamed[i] = renamePreviewItemBody{
 				FileID:  item.FileID,
 				OldPath: item.OldPath,
 				NewPath: item.NewPath,
 			}
+		}
+		out.Body.Folders = make([]renameFolderBody, len(res.Folders))
+		for i, f := range res.Folders {
+			out.Body.Folders[i] = renameFolderBody{OldPath: f.OldPath, NewPath: f.NewPath}
 		}
 		return out, nil
 	})
