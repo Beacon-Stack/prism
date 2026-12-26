@@ -1,5 +1,6 @@
 import { grabbedAgo } from "@/lib/grabbedAgo";
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { splitReleaseName } from "@/lib/releaseName";
+import { Fragment, useState, useCallback, useMemo, useEffect } from "react";
 import {
   X,
   Loader2,
@@ -10,6 +11,7 @@ import {
   BadgeCheck,
   TriangleAlert,
   History,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useMovieReleases, useGrabRelease, useMovie, type GrabReleaseRequest } from "@/api/movies";
@@ -117,15 +119,41 @@ const THEATER_SOURCES = new Set(["cam", "telesync", "workprint"]);
 const isTheaterRecording = (r: Release) =>
   THEATER_SOURCES.has((r.quality?.source ?? "").toLowerCase());
 
+// breakable lets a long release name wrap after its dots and underscores,
+// where a browser would otherwise see one unbreakable word.
+function breakable(text: string) {
+  return text.split(/(?<=[._])/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
+}
+
+const isWebUrl = (url: string | undefined): url is string => !!url && /^https?:\/\//i.test(url);
+
 interface ReleaseRowProps {
   release: Release;
+  // The movie's titles and year, to tell the part of the release name that
+  // repeats them from the part that describes this release.
+  movieTitles: (string | undefined)[];
+  movieYear?: number;
   grabbed: boolean;
   grabError?: string;
   onGrab: () => void;
   isPending: boolean;
 }
 
-function ReleaseRow({ release, grabbed, grabError, onGrab, isPending }: ReleaseRowProps) {
+function ReleaseRow({
+  release,
+  movieTitles,
+  movieYear,
+  grabbed,
+  grabError,
+  onGrab,
+  isPending,
+}: ReleaseRowProps) {
+  const name = splitReleaseName(release.title, movieTitles, movieYear);
   const dead = (release.seeds ?? 0) === 0;
   const health = seedHealth(release.seeds);
   const hasConflicts = (release.conflicts?.length ?? 0) > 0;
@@ -155,19 +183,19 @@ function ReleaseRow({ release, grabbed, grabError, onGrab, isPending }: ReleaseR
           padding: "10px 12px",
           fontSize: 12,
           color: "var(--color-text-primary)",
-          maxWidth: 380,
         }}
       >
         <div
           style={{
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
+            overflowWrap: "anywhere",
+            lineHeight: 1.45,
             fontFamily: "var(--font-family-mono)",
           }}
-          title={release.title}
         >
-          {release.title}
+          {name.lead && (
+            <span style={{ color: "var(--color-text-muted)" }}>{breakable(name.lead)}</span>
+          )}
+          {breakable(name.rest)}
         </div>
         <div
           style={{
@@ -181,6 +209,18 @@ function ReleaseRow({ release, grabbed, grabError, onGrab, isPending }: ReleaseR
           }}
         >
           <span>{release.indexer}</span>
+          {isWebUrl(release.info_url) && (
+            <a
+              href={release.info_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open this release on ${release.indexer}`}
+              aria-label={`Open this release on ${release.indexer}`}
+              style={{ display: "inline-flex", color: "var(--color-text-muted)" }}
+            >
+              <ExternalLink size={11} strokeWidth={1.75} />
+            </a>
+          )}
           {release.other_sources && release.other_sources.length > 0 && (
             <span
               title={`Same torrent also reported by: ${release.other_sources.join(", ")}. Seed count shown is the median across all sources.`}
@@ -601,7 +641,7 @@ export function ManualSearchModal({ movieId, movieTitle, onClose, replaceGrabId 
   });
 
   return (
-    <Modal onClose={onClose} width={800} maxHeight="calc(100vh - 64px)">
+    <Modal onClose={onClose} width={1100} maxHeight="calc(100vh - 64px)">
       {/* Header */}
       <div
         style={{
@@ -893,6 +933,8 @@ export function ManualSearchModal({ movieId, movieTitle, onClose, replaceGrabId 
                 <ReleaseRow
                   key={release.guid}
                   release={release}
+                  movieTitles={[movie?.title ?? movieTitle, movie?.original_title]}
+                  movieYear={movie?.year}
                   grabbed={grabbedGuids.has(release.guid)}
                   grabError={grabErrors[release.guid]}
                   onGrab={() => handleGrab(release)}
