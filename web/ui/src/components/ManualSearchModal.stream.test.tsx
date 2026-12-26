@@ -42,9 +42,35 @@ function serve(lines: Line[], gate?: Promise<void>) {
   );
 }
 
+// named matches the cell that shows a release name, which is split across
+// elements where it repeats the movie's title.
+const named = (name: string) => (_: string, el: Element | null) =>
+  el?.tagName === "DIV" && el.textContent === name;
+
 const fastRelease = { ...releaseFixture, guid: "fast", title: "Fight.Club.1999.1080p.BluRay.x264" };
 
 describe("ManualSearchModal streaming", () => {
+  it("shows a long release name in full, with the movie's title set apart", async () => {
+    const title =
+      "Fight.Club.1999.REMASTERED.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-LONGGROUPNAME";
+    serve([
+      {
+        releases: [{ ...releaseFixture, guid: "long", title, info_url: "https://indexer.example/t/1" }],
+        indexers: [{ indexer_id: "fast", indexer_name: "Fast", results: 1 }],
+        done: true,
+      },
+    ]);
+    renderWithProviders(<Window />);
+    const cell = await screen.findByText(named(title));
+    expect(cell.style.whiteSpace).toBe("");
+    expect(cell.style.textOverflow).toBe("");
+    expect(cell.firstElementChild).toHaveTextContent(/^Fight\.Club(\.1999)?$/);
+    expect(screen.getByRole("link", { name: /Open this release on/ })).toHaveAttribute(
+      "href",
+      "https://indexer.example/t/1",
+    );
+  });
+
   it("shows results from fast indexers while slow ones are still searching", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -70,7 +96,7 @@ describe("ManualSearchModal streaming", () => {
       gate,
     );
     renderWithProviders(<Window />);
-    expect(await screen.findByText("Fight.Club.1999.1080p.BluRay.x264")).toBeInTheDocument();
+    expect(await screen.findByText(named("Fight.Club.1999.1080p.BluRay.x264"))).toBeInTheDocument();
     expect(screen.getByText("Still waiting on SlowOne")).toBeInTheDocument();
     release();
     await waitFor(() => expect(screen.queryByText("Still waiting on SlowOne")).not.toBeInTheDocument());
@@ -113,14 +139,14 @@ describe("ManualSearchModal theater recordings", () => {
   it("hides CAM releases until asked, then shows them", async () => {
     serve([{ releases: [fastRelease, cam], indexers, done: true }]);
     renderWithProviders(<Window />);
-    expect(await screen.findByText("Fight.Club.1999.1080p.BluRay.x264")).toBeInTheDocument();
-    expect(screen.queryByText("Fight.Club.1999.HDCAM.x264")).not.toBeInTheDocument();
+    expect(await screen.findByText(named("Fight.Club.1999.1080p.BluRay.x264"))).toBeInTheDocument();
+    expect(screen.queryByText(named("Fight.Club.1999.HDCAM.x264"))).not.toBeInTheDocument();
     expect(screen.getByText(/1 theater recording \(CAM\/TS\) hidden/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Show" }));
-    expect(screen.getByText("Fight.Club.1999.HDCAM.x264")).toBeInTheDocument();
+    expect(screen.getByText(named("Fight.Club.1999.HDCAM.x264"))).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Hide" }));
-    expect(screen.queryByText("Fight.Club.1999.HDCAM.x264")).not.toBeInTheDocument();
+    expect(screen.queryByText(named("Fight.Club.1999.HDCAM.x264"))).not.toBeInTheDocument();
   });
 
   it("says when only theater recordings were found", async () => {
