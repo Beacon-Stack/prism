@@ -686,6 +686,7 @@ export function ManualSearchModal({ movieId, movieTitle, onClose, replaceGrabId 
         </div>
         <button
           onClick={onClose}
+          aria-label="Close"
           style={{
             background: "none",
             border: "none",
