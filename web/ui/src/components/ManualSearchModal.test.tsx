@@ -1,473 +1,296 @@
-import { describe, it, expect, vi } from "vitest";
-import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import { screen, fireEvent, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { server } from "@/test/handlers";
 import { renderWithProviders } from "@/test/helpers";
-import { releaseFixture } from "@/test/fixtures";
+import { movieFixture, releaseFixture } from "@/test/fixtures";
+import { ConfirmProvider } from "@beacon-shared/ConfirmDialog";
 import type { Release } from "@/types";
 import { ManualSearchModal } from "./ManualSearchModal";
 
-const defaultProps = {
-  movieId: "movie-1",
-  movieTitle: "Fight Club",
-  onClose: vi.fn(),
-};
+// The search streams its results; ManualSearchModal.stream.test.tsx covers
+// what the window shows while indexers are still answering. These tests cover
+// the window once a search has finished.
 
-// TODO(regression): this suite predates the modal rewrite (new pack-type
-// column, filter pills, updated heading text, no more "Grab" / "Why?"
-// buttons). All 18 tests assert against the OLD element tree and need to
-// be rebuilt against the current ManualSearchModal API. Tracked in the
-// prism TODO — skipping here so the catch-up commit can land green.
-describe.skip("ManualSearchModal", () => {
-  it("shows loading skeletons while fetching", () => {
-    // Delay the response so loading state is visible
+function open(onClose = vi.fn()) {
+  return renderWithProviders(
+    <ConfirmProvider>
+      <ManualSearchModal movieId="movie-1" movieTitle="Fight Club" onClose={onClose} />
+    </ConfirmProvider>,
+  );
+}
+
+// found answers the search with these releases, from one indexer, finished.
+function found(releases: Release[]) {
+  server.use(
+    http.get("/api/v1/movies/movie-1/releases/stream", () =>
+      HttpResponse.text(
+        JSON.stringify({
+          releases,
+          indexers: [{ indexer_id: "a", indexer_name: "A", results: releases.length }],
+          done: true,
+        }) + "\n",
+        { headers: { "Content-Type": "application/x-ndjson" } },
+      ),
+    ),
+  );
+}
+
+const grabButton = () => screen.findByTitle("Grab this release");
+
+describe("ManualSearchModal", () => {
+  // The window also looks up the movie and its files for the header note.
+  beforeEach(() => {
     server.use(
-      http.get("/api/v1/movies/movie-1/releases", async () => {
-        await new Promise((r) => setTimeout(r, 200));
-        return HttpResponse.json([]);
-      })
+      http.get("/api/v1/movies/movie-1", () => HttpResponse.json(movieFixture)),
+      http.get("/api/v1/movies/movie-1/files", () => HttpResponse.json([])),
     );
-
-    const { container } = renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    const skeletons = container.querySelectorAll(".skeleton");
-    expect(skeletons.length).toBe(4);
   });
 
-  it("shows movie title in header", () => {
+  it("says it is searching until the first answer arrives", async () => {
+    let answer!: () => void;
+    const gate = new Promise<void>((r) => (answer = r));
     server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([]))
+      http.get("/api/v1/movies/movie-1/releases/stream", async () => {
+        await gate;
+        return HttpResponse.text(JSON.stringify({ releases: [], indexers: [], done: true }) + "\n");
+      }),
     );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    expect(screen.getByText("Fight Club")).toBeInTheDocument();
-    expect(screen.getByText("Manual Search")).toBeInTheDocument();
+    open();
+    expect(screen.getByText("Searching indexers...")).toBeInTheDocument();
+    answer();
+    expect(await screen.findByText("No releases found.")).toBeInTheDocument();
+    expect(screen.queryByText("Searching indexers...")).not.toBeInTheDocument();
   });
 
-  it("shows empty state when no releases found", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([]))
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("No releases found")).toBeInTheDocument();
-    });
-    expect(screen.getByText("Search Again")).toBeInTheDocument();
+  it("shows the movie's title in the header", () => {
+    found([]);
+    open();
+    expect(screen.getByRole("heading", { name: "Fight Club" })).toBeInTheDocument();
   });
 
-  it("shows error state with retry button", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () =>
-        HttpResponse.json({ title: "Search failed" }, { status: 500 })
-      )
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText(/Failed to search indexers/)).toBeInTheDocument();
-    });
-    expect(screen.getByText("Retry")).toBeInTheDocument();
+  it("offers to search again when nothing was found", async () => {
+    found([]);
+    open();
+    expect(await screen.findByText("No releases found.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search Again" })).toBeInTheDocument();
   });
 
-  it("renders release rows with details", async () => {
-    const releases = [
+  it("shows why a search failed, and searches again on Retry", async () => {
+    server.use(
+      http.get("/api/v1/movies/movie-1/releases/stream", () =>
+        HttpResponse.json({ title: "No indexers configured" }, { status: 500 }),
+      ),
+    );
+    open();
+    expect(await screen.findByText("No indexers configured")).toBeInTheDocument();
+
+    found([releaseFixture]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await grabButton()).toBeInTheDocument();
+    expect(screen.queryByText("No indexers configured")).not.toBeInTheDocument();
+  });
+
+  it("lists each release with a way to grab it, and counts those with seeders", async () => {
+    found([
       releaseFixture,
-      { ...releaseFixture, guid: "release-2", title: "Fight.Club.1999.2160p.WEBDL", seeds: 10, peers: 5 },
-    ];
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json(releases))
-    );
+      { ...releaseFixture, guid: "release-2", title: "Fight.Club.1999.2160p.WEBDL", seeds: 0, peers: 0 },
+    ]);
+    open();
+    expect(await screen.findByText("2 results · 1 with seeders")).toBeInTheDocument();
 
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("2 releases found")).toBeInTheDocument();
-    });
-
-    // Release titles displayed
-    expect(screen.getByText(releaseFixture.title)).toBeInTheDocument();
-    expect(screen.getByText("Fight.Club.1999.2160p.WEBDL")).toBeInTheDocument();
-
-    // Grab buttons for both
-    const grabButtons = screen.getAllByText("Grab");
-    expect(grabButtons.length).toBe(2);
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(releaseFixture.title);
+    expect(rows[0]).toHaveTextContent("Test Indexer");
+    expect(within(rows[0]).getByTitle("Grab this release")).toBeInTheDocument();
+    expect(rows[1]).toHaveTextContent("Fight.Club.1999.2160p.WEBDL");
+    expect(rows[1]).toHaveTextContent("No seeders");
+    expect(within(rows[1]).getByTitle("No seeders — grab anyway?")).toBeInTheDocument();
   });
 
-  it("shows release count for single release", async () => {
+  it("names the quality profile and the file the movie has now", async () => {
+    found([]);
     server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([releaseFixture]))
+      http.get("/api/v1/quality-profiles", () => HttpResponse.json([{ id: "qp-1", name: "HD-1080p" }])),
+      http.get("/api/v1/movies/movie-1/files", () =>
+        HttpResponse.json([{ id: "f1", quality: { ...releaseFixture.quality, name: "WEBDL-720p" } }]),
+      ),
     );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("1 release found")).toBeInTheDocument();
-    });
+    open();
+    expect(await screen.findByText("HD-1080p")).toBeInTheDocument();
+    expect(await screen.findByText("WEBDL-720p")).toBeInTheDocument();
   });
 
-  it("calls onClose when backdrop is clicked", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([]))
-    );
+  // Closing
 
+  it("closes when the backdrop is clicked", () => {
+    found([]);
     const onClose = vi.fn();
-    const { container } = renderWithProviders(<ManualSearchModal {...defaultProps} onClose={onClose} />);
-
-    // The backdrop is the outermost fixed overlay div
-    const backdrop = container.querySelector("[style*='position: fixed']")!;
-    fireEvent.click(backdrop);
+    const { container } = open(onClose);
+    fireEvent.click(container.querySelector("[style*='position: fixed']")!);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("calls onClose when close button is clicked", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([]))
-    );
-
+  it("closes from the close button", () => {
+    found([]);
     const onClose = vi.fn();
-    renderWithProviders(<ManualSearchModal {...defaultProps} onClose={onClose} />);
-    fireEvent.click(screen.getByText("✕"));
+    open(onClose);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("calls onClose on Escape key", () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([]))
-    );
-
+  it("closes on Escape", () => {
+    found([]);
     const onClose = vi.fn();
-    renderWithProviders(<ManualSearchModal {...defaultProps} onClose={onClose} />);
+    open(onClose);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("grabs a release and shows success state", async () => {
+  // Grabbing
+
+  it("grabs a release, marks it grabbed and stays open", async () => {
+    found([releaseFixture]);
+    let sent: Record<string, unknown> | undefined;
     server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([releaseFixture])),
-      http.post("/api/v1/movies/movie-1/releases/grab", () =>
-        HttpResponse.json({ id: "grab-1", movie_id: "movie-1", grabbed_at: "2025-01-01T00:00:00Z" })
-      )
+      http.post("/api/v1/movies/movie-1/releases/grab", async ({ request }) => {
+        sent = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ id: "grab-1", movie_id: "movie-1", grabbed_at: "2025-01-01T00:00:00Z" });
+      }),
     );
+    const onClose = vi.fn();
+    open(onClose);
+    fireEvent.click(await grabButton());
 
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("Grab")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByText("Grab"));
-
-    await waitFor(() => {
-      expect(screen.getByText(/Grabbed/)).toBeInTheDocument();
-    });
+    expect(await screen.findByText("Grabbed ✓")).toBeInTheDocument();
+    expect(sent).toMatchObject({ guid: releaseFixture.guid, title: releaseFixture.title });
+    expect(screen.queryByTitle("Grab this release")).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("shows grab error message", async () => {
+  it("shows why a grab failed and leaves the release grabbable", async () => {
+    found([releaseFixture]);
     server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([releaseFixture])),
       http.post("/api/v1/movies/movie-1/releases/grab", () =>
-        HttpResponse.json({ title: "No download client" }, { status: 500 })
-      )
+        HttpResponse.json({ title: "No download client" }, { status: 500 }),
+      ),
     );
+    open();
+    fireEvent.click(await grabButton());
 
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("Grab")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByText("Grab"));
-
-    await waitFor(() => {
-      expect(screen.getByText("No download client")).toBeInTheDocument();
-    });
+    expect(await screen.findByText("No download client")).toBeInTheDocument();
+    expect(screen.getByTitle("Grab this release")).toBeEnabled();
+    expect(screen.queryByText("Grabbed ✓")).not.toBeInTheDocument();
   });
 
-  // Sorting tests
+  it("asks before grabbing a release that was grabbed before", async () => {
+    found([{ ...releaseFixture, already_grabbed_at: new Date().toISOString(), already_grabbed_status: "failed" }]);
+    let grabs = 0;
+    server.use(
+      http.post("/api/v1/movies/movie-1/releases/grab", () => {
+        grabs++;
+        return HttpResponse.json({ id: "grab-1", movie_id: "movie-1", grabbed_at: "2025-01-01T00:00:00Z" });
+      }),
+    );
+    open();
+    fireEvent.click(await grabButton());
 
-  function makeRelease(overrides: Partial<Release> & { guid: string; title: string }): Release {
-    return { ...releaseFixture, ...overrides };
-  }
+    expect(await screen.findByText(/status: failed\)\. Grab it again\?/)).toBeInTheDocument();
+    expect(grabs).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Grab again" }));
+    expect(await screen.findByText("Grabbed ✓")).toBeInTheDocument();
+    expect(grabs).toBe(1);
+  });
 
-  const sortableReleases: Release[] = [
-    makeRelease({ guid: "r-low", title: "Low.Score", quality_score: 200, size: 5_000_000_000, seeds: 100, age_days: 10 }),
-    makeRelease({ guid: "r-high", title: "High.Score", quality_score: 900, size: 1_000_000_000, seeds: 5, age_days: 500 }),
-    makeRelease({ guid: "r-mid", title: "Mid.Score", quality_score: 500, size: 10_000_000_000, seeds: 50, age_days: 100 }),
+  // Sorting
+
+  const sortable: Release[] = [
+    { ...releaseFixture, guid: "r-mid", title: "Mid", quality_score: 500, size: 10_000_000_000, seeds: 50, age_days: 100 },
+    { ...releaseFixture, guid: "r-low", title: "Low", quality_score: 200, size: 5_000_000_000, seeds: 100, age_days: 10 },
+    { ...releaseFixture, guid: "r-high", title: "High", quality_score: 900, size: 1_000_000_000, seeds: 5, age_days: 500 },
   ];
 
-  function getReleaseOrder(): string[] {
-    // Each release title is in a monospace-font div — grab them in DOM order
-    return Array.from(document.querySelectorAll("[style*='font-family: var(--font-family-mono)']"))
-      .map((el) => el.textContent ?? "");
+  const order = () =>
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("td div")?.textContent);
+
+  async function openSortable() {
+    found(sortable);
+    open();
+    await screen.findByText("3 results · 3 with seeders");
   }
 
-  it("shows sort buttons when releases are loaded", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json(sortableReleases))
-    );
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => expect(screen.getByText("3 releases found")).toBeInTheDocument());
+  const header = (name: RegExp) => screen.getByRole("columnheader", { name });
 
-    expect(screen.getByLabelText("Sort by Seeds")).toBeInTheDocument();
-    expect(screen.getByLabelText("Sort by Size")).toBeInTheDocument();
-    expect(screen.getByLabelText("Sort by Age")).toBeInTheDocument();
+  it("lists releases in the order the search returned them", async () => {
+    await openSortable();
+    expect(order()).toEqual(["Mid", "Low", "High"]);
   });
 
-  it("sorts by seeds descending by default", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json(sortableReleases))
-    );
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => expect(screen.getByText("3 releases found")).toBeInTheDocument());
-
-    const titles = getReleaseOrder();
-    // Descending seeds: Low.Score (100) → Mid.Score (50) → High.Score (5)
-    expect(titles).toEqual(["Low.Score", "Mid.Score", "High.Score"]);
+  it("sorts by a column: most first, then least first, then the search's order", async () => {
+    await openSortable();
+    fireEvent.click(header(/Seeds/));
+    expect(order()).toEqual(["Low", "Mid", "High"]);
+    fireEvent.click(header(/Seeds/));
+    expect(order()).toEqual(["High", "Mid", "Low"]);
+    fireEvent.click(header(/Seeds/));
+    expect(order()).toEqual(["Mid", "Low", "High"]);
   });
 
-  it("toggles sort direction when clicking active sort field", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json(sortableReleases))
-    );
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => expect(screen.getByText("3 releases found")).toBeInTheDocument());
-
-    // Click Seeds again to flip to ascending
-    fireEvent.click(screen.getByLabelText("Sort by Seeds"));
-    const titles = getReleaseOrder();
-    // Ascending seeds: High.Score (5) → Mid.Score (50) → Low.Score (100)
-    expect(titles).toEqual(["High.Score", "Mid.Score", "Low.Score"]);
+  it("sorts by size", async () => {
+    await openSortable();
+    fireEvent.click(header(/Size/));
+    expect(order()).toEqual(["Mid", "Low", "High"]);
+    fireEvent.click(header(/Size/));
+    expect(order()).toEqual(["High", "Low", "Mid"]);
   });
 
-  it("sorts by size when Size button is clicked", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json(sortableReleases))
-    );
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => expect(screen.getByText("3 releases found")).toBeInTheDocument());
-
-    fireEvent.click(screen.getByLabelText("Sort by Size"));
-    const titles = getReleaseOrder();
-    // Descending size: Mid (10GB) → Low (5GB) → High (1GB)
-    expect(titles).toEqual(["Mid.Score", "Low.Score", "High.Score"]);
+  it("sorts by age", async () => {
+    await openSortable();
+    fireEvent.click(header(/Age/));
+    expect(order()).toEqual(["High", "Mid", "Low"]);
   });
 
-  it("sorts by age when Age button is clicked", async () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json(sortableReleases))
-    );
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => expect(screen.getByText("3 releases found")).toBeInTheDocument());
-
-    fireEvent.click(screen.getByLabelText("Sort by Age"));
-    const titles = getReleaseOrder();
-    // Descending age: High (500d) → Mid (100d) → Low (10d)
-    expect(titles).toEqual(["High.Score", "Mid.Score", "Low.Score"]);
+  it("sorts by quality, and puts the better-seeded of equal quality first", async () => {
+    found([
+      ...sortable,
+      { ...releaseFixture, guid: "r-high-2", title: "HighSeeded", quality_score: 900, seeds: 80 },
+    ]);
+    open();
+    await screen.findByText("4 results · 4 with seeders");
+    fireEvent.click(header(/Quality/));
+    expect(order()).toEqual(["HighSeeded", "High", "Mid", "Low"]);
   });
 
   // Conflict pills
 
-  it("shows conflict warning pills when release has conflicts", async () => {
-    const conflictRelease: Release = {
-      ...releaseFixture,
-      conflicts: [
-        {
-          dimension: "codec",
-          severity: "warning",
-          current: "x265",
-          candidate: "x264",
-          summary: "Codec downgrade",
-        },
-      ],
-    };
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () =>
-        HttpResponse.json([conflictRelease])
-      )
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("Codec downgrade")).toBeInTheDocument();
-    });
+  const withConflict = (severity: "warning" | "caution", summary: string): Release => ({
+    ...releaseFixture,
+    conflicts: [{ dimension: "codec", severity, current: "x265", candidate: "x264", summary }],
   });
 
-  it("does not show conflict section when no conflicts", async () => {
-    const cleanRelease: Release = {
-      ...releaseFixture,
-      conflicts: [],
-    };
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () =>
-        HttpResponse.json([cleanRelease])
-      )
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("1 release found")).toBeInTheDocument();
-    });
-    // No conflict summary text should be present
-    expect(screen.queryByText("Codec downgrade")).not.toBeInTheDocument();
-    expect(screen.queryByText("downgrade")).not.toBeInTheDocument();
-  });
-
-  it("warning severity pill renders the TriangleAlert icon", async () => {
-    const conflictRelease: Release = {
-      ...releaseFixture,
-      conflicts: [
-        {
-          dimension: "source",
-          severity: "warning",
-          current: "remux",
-          candidate: "webdl",
-          summary: "Source downgrade",
-        },
-      ],
-    };
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () =>
-        HttpResponse.json([conflictRelease])
-      )
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("Source downgrade")).toBeInTheDocument();
-    });
-
-    // The warning pill wraps both the icon SVG and the summary text inside the
-    // same <span>. The lucide TriangleAlert renders as an <svg> element.
-    const pill = screen.getByText("Source downgrade").closest("span")!;
+  it("flags a release that conflicts with the current file, with an icon for a warning", async () => {
+    found([withConflict("warning", "Codec downgrade")]);
+    open();
+    const pill = await screen.findByText("Codec downgrade");
+    expect(pill).toHaveAttribute("title", "codec: x265 → x264");
     expect(pill.querySelector("svg")).not.toBeNull();
   });
 
-  it("caution severity pill does not render the TriangleAlert icon", async () => {
-    const conflictRelease: Release = {
-      ...releaseFixture,
-      conflicts: [
-        {
-          dimension: "hdr",
-          severity: "caution",
-          current: "HDR10",
-          candidate: "none",
-          summary: "HDR difference",
-        },
-      ],
-    };
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () =>
-        HttpResponse.json([conflictRelease])
-      )
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    await waitFor(() => {
-      expect(screen.getByText("HDR difference")).toBeInTheDocument();
-    });
-
-    // Caution pills omit the icon — no SVG inside the pill span
-    const pill = screen.getByText("HDR difference").closest("span")!;
+  it("flags a caution without the warning icon", async () => {
+    found([withConflict("caution", "HDR difference")]);
+    open();
+    const pill = await screen.findByText("HDR difference");
     expect(pill.querySelector("svg")).toBeNull();
   });
 
-  // Explain panel (Why? button)
-
-  it("Why button is visible in the modal header", () => {
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([]))
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    expect(screen.getByText("Why?")).toBeInTheDocument();
-  });
-
-  it("clicking Why? shows the decision panel with profile name", async () => {
-    const explainData = {
-      movie_id: "movie-1",
-      profile_name: "HD-1080p",
-      current_file: {
-        resolution: "720p",
-        source: "webdl",
-        codec: "x264",
-        hdr: "",
-        name: "WEBDL-720p",
-      },
-      decisions: [
-        {
-          title: "Fight.Club.1999.1080p.BluRay.x264-GROUP",
-          guid: "release-1",
-          outcome: "grabbed" as const,
-          reason: "score_above_cutoff",
-          explanation: "Score 850 exceeds cutoff of 500",
-          quality_score: 850,
-          cf_score: 0,
-        },
-      ],
-    };
-
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([])),
-      http.get("/api/v1/movies/movie-1/releases/explain", () =>
-        HttpResponse.json(explainData)
-      )
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    fireEvent.click(screen.getByText("Why?"));
-
-    await waitFor(() => {
-      expect(screen.getByText(/Profile: HD-1080p/)).toBeInTheDocument();
-    });
-    // Decision count summary is shown in the collapsed header
-    expect(screen.getByText("1 decision")).toBeInTheDocument();
-  });
-
-  it("expanding the decision panel shows individual decision rows", async () => {
-    const explainData = {
-      movie_id: "movie-1",
-      profile_name: "HD-1080p",
-      decisions: [
-        {
-          title: "Fight.Club.1999.1080p.BluRay.x264-GROUP",
-          guid: "release-1",
-          outcome: "grabbed" as const,
-          reason: "score_above_cutoff",
-          explanation: "Score 850 exceeds cutoff of 500",
-          quality_score: 850,
-          cf_score: 0,
-        },
-        {
-          title: "Fight.Club.1999.720p.HDTV-GROUP",
-          guid: "release-2",
-          outcome: "skipped" as const,
-          reason: "below_cutoff",
-          explanation: "Score 200 is below cutoff",
-          quality_score: 200,
-          cf_score: 0,
-        },
-      ],
-    };
-
-    server.use(
-      http.get("/api/v1/movies/movie-1/releases", () => HttpResponse.json([])),
-      http.get("/api/v1/movies/movie-1/releases/explain", () =>
-        HttpResponse.json(explainData)
-      )
-    );
-
-    renderWithProviders(<ManualSearchModal {...defaultProps} />);
-    fireEvent.click(screen.getByText("Why?"));
-
-    await waitFor(() => {
-      expect(screen.getByText("2 decisions")).toBeInTheDocument();
-    });
-
-    // Click the collapsible header to expand
-    fireEvent.click(screen.getByText("2 decisions").closest("button")!);
-
-    await waitFor(() => {
-      expect(screen.getByText("Score 850 exceeds cutoff of 500")).toBeInTheDocument();
-    });
-    expect(screen.getByText("Score 200 is below cutoff")).toBeInTheDocument();
-    // Both outcome badges
-    expect(screen.getByText("grabbed")).toBeInTheDocument();
-    expect(screen.getByText("skipped")).toBeInTheDocument();
+  it("shows no conflict pills for a release without conflicts", async () => {
+    found([{ ...releaseFixture, conflicts: [] }]);
+    open();
+    await grabButton();
+    expect(screen.queryByText(/downgrade|difference/)).not.toBeInTheDocument();
   });
 });
