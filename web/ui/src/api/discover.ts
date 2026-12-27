@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery, type QueryClient } from "@tanstack/react-query";
 import type { DiscoverPivot } from "@beacon-shared/discoverState";
+import type { DiscoverRef } from "@beacon-shared/discoverSuggest";
 import { apiFetch } from "./client";
 
 export interface DiscoverResult {
@@ -79,23 +80,6 @@ export interface DiscoverMovieDetail {
   keywords: DiscoverRef[];
   companies: DiscoverRef[];
   collection?: DiscoverRef;
-}
-
-/** A person, collection, keyword or studio a list of movies can be built from. */
-export interface DiscoverRef {
-  id: number;
-  name: string;
-  image_path?: string;
-  /** What a person is known for ("Directing"). */
-  detail?: string;
-}
-
-/** The Discover address that lists the movies with a keyword, from a studio or in a collection. */
-export function pivotLink(kind: DiscoverPivot["kind"], ref: DiscoverRef): string {
-  const qs = new URLSearchParams({ [kind]: String(ref.id), pivot: ref.name });
-  // A collection is its own list; the others narrow Popular.
-  if (kind !== "collection") qs.set("category", "popular");
-  return `/discover?${qs}`;
 }
 
 export function useDiscoverMovie(tmdbId: number) {
@@ -210,26 +194,6 @@ export function markAddedInDiscover(qc: QueryClient, tmdbId: number, movieId: st
   qc.invalidateQueries({ queryKey: ["discover", "browse"] });
   qc.invalidateQueries({ queryKey: ["discover", "search"] });
   qc.invalidateQueries({ queryKey: ["discover", "movie", tmdbId] });
-}
-
-// Search beyond titles
-
-export interface DiscoverSuggestions {
-  people: DiscoverRef[];
-  collections: DiscoverRef[];
-  keywords: DiscoverRef[];
-  companies: DiscoverRef[];
-}
-
-export function useDiscoverSuggest(query: string, enabled = true) {
-  const q = query.trim();
-  return useQuery({
-    queryKey: ["discover", "suggest", q],
-    queryFn: () => apiFetch<DiscoverSuggestions>(`/discover/suggest?q=${encodeURIComponent(q)}`),
-    enabled: enabled && q.length > 0,
-    placeholderData: keepPreviousData,
-    staleTime: 5 * 60_000,
-  });
 }
 
 export function useDiscoverSearch(query: string, page: number, enabled = true) {

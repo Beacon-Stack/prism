@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -267,39 +268,37 @@ func TestSearchPaginated(t *testing.T) {
 	}
 }
 
-func TestSearchPeople_GroupNameFallsBackToSurname(t *testing.T) {
-	var queries []string
+// The people and collection searches are shared code (pulse/pkg/tmdbsuggest)
+// that asks through this client, so its API key goes with them.
+func TestSearchPeopleAndFranchises_AskThroughThisClient(t *testing.T) {
+	var asked []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query().Get("query")
-		queries = append(queries, q)
-		if q == "Coen" {
-			_, _ = w.Write([]byte(`{"results":[{"id":1223,"name":"Joel Coen"},{"id":1224,"name":"Ethan Coen"}]}`))
-			return
+		if r.URL.Query().Get("api_key") == "" {
+			t.Errorf("%s asked without the API key", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"results":[]}`))
+		asked = append(asked, r.URL.Path+" "+r.URL.Query().Get("query"))
+		switch {
+		case r.URL.Path == "/search/person" && r.URL.Query().Get("query") == "Coen":
+			_, _ = w.Write([]byte(`{"results":[{"id":1223,"name":"Joel Coen","known_for_department":"Directing"}]}`))
+		case r.URL.Path == "/search/collection":
+			_, _ = w.Write([]byte(`{"results":[{"id":9,"name":"Alien Collection","poster_path":"/a.jpg"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		}
 	}))
 	defer srv.Close()
 	c := newTestClient(srv.URL)
 
-	people, err := c.SearchPeople(context.Background(), "the Coen Brothers")
-	if err != nil {
-		t.Fatal(err)
+	people, err := c.SearchPeople(context.Background(), "the Coen brothers")
+	if err != nil || len(people) != 1 || people[0].Name != "Joel Coen" || people[0].KnownForDepartment != "Directing" {
+		t.Errorf("people %+v, err %v", people, err)
 	}
-	if len(people) != 2 || people[0].Name != "Joel Coen" || people[1].Name != "Ethan Coen" {
-		t.Errorf("people %+v", people)
+	franchises, err := c.SearchFranchises(context.Background(), "alien")
+	if err != nil || len(franchises) != 1 || franchises[0].PosterPath != "/a.jpg" {
+		t.Errorf("franchises %+v, err %v", franchises, err)
 	}
-	if len(queries) != 2 || queries[0] != "the Coen Brothers" || queries[1] != "Coen" {
-		t.Errorf("queries %q", queries)
-	}
-
-	// A query with no group word, or nothing but group words, is searched once.
-	for _, q := range []string{"zzyzx", "the brothers"} {
-		queries = nil
-		if people, err := c.SearchPeople(context.Background(), q); err != nil || len(people) != 0 {
-			t.Errorf("%q: people %+v, err %v", q, people, err)
-		}
-		if len(queries) != 1 {
-			t.Errorf("%q: queries %q", q, queries)
-		}
+	want := []string{"/search/person the Coen brothers", "/search/person Coen", "/search/collection alien"}
+	if strings.Join(asked, "|") != strings.Join(want, "|") {
+		t.Errorf("asked %q, want %q", asked, want)
 	}
 }

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
 )
 
 const (
@@ -386,88 +388,15 @@ func (c *Client) GetPersonFilmography(ctx context.Context, personID int, personT
 	return items, nil
 }
 
-// SearchPeople searches TMDB for people by name. TMDB lists people one at a
-// time, so a name for several of them ("Coen brothers") matches nobody; such
-// a query is searched again by the surname alone, which finds each of them.
+// SearchPeople searches TMDB for people by name. A name for several people
+// ("Coen brothers") finds each of them.
 func (c *Client) SearchPeople(ctx context.Context, query string) ([]PersonSearchResult, error) {
-	results, err := c.searchPeople(ctx, query)
-	if err != nil || len(results) > 0 {
-		return results, err
-	}
-	surname := stripGroupWords(query)
-	if surname == "" || surname == strings.TrimSpace(query) {
-		return results, nil
-	}
-	return c.searchPeople(ctx, surname)
-}
-
-// groupWords are the words that turn a surname into a name for several people.
-var groupWords = map[string]bool{
-	"the": true, "brothers": true, "brother": true, "bros": true,
-	"sisters": true, "sister": true, "siblings": true, "twins": true,
-}
-
-// stripGroupWords drops the group words from a query: "the Coen brothers"
-// becomes "Coen".
-func stripGroupWords(query string) string {
-	var kept []string
-	for _, w := range strings.Fields(query) {
-		if !groupWords[strings.ToLower(strings.Trim(w, ".,"))] {
-			kept = append(kept, w)
-		}
-	}
-	return strings.Join(kept, " ")
-}
-
-func (c *Client) searchPeople(ctx context.Context, query string) ([]PersonSearchResult, error) {
-	params := url.Values{}
-	params.Set("query", query)
-	var envelope struct {
-		Results []struct {
-			ID                 int    `json:"id"`
-			Name               string `json:"name"`
-			ProfilePath        string `json:"profile_path"`
-			KnownForDepartment string `json:"known_for_department"`
-		} `json:"results"`
-	}
-	if err := c.get(ctx, "/search/person", params, &envelope); err != nil {
-		return nil, fmt.Errorf("tmdb search people: %w", err)
-	}
-	results := make([]PersonSearchResult, 0, len(envelope.Results))
-	for _, r := range envelope.Results {
-		results = append(results, PersonSearchResult{
-			ID:                 r.ID,
-			Name:               r.Name,
-			ProfilePath:        r.ProfilePath,
-			KnownForDepartment: r.KnownForDepartment,
-		})
-	}
-	return results, nil
+	return tmdbsuggest.SearchPeople(ctx, c, query)
 }
 
 // SearchFranchises searches TMDB for movie collections (franchises) by name.
 func (c *Client) SearchFranchises(ctx context.Context, query string) ([]FranchiseSearchResult, error) {
-	params := url.Values{}
-	params.Set("query", query)
-	var envelope struct {
-		Results []struct {
-			ID         int    `json:"id"`
-			Name       string `json:"name"`
-			PosterPath string `json:"poster_path"`
-		} `json:"results"`
-	}
-	if err := c.get(ctx, "/search/collection", params, &envelope); err != nil {
-		return nil, fmt.Errorf("tmdb search franchises: %w", err)
-	}
-	results := make([]FranchiseSearchResult, 0, len(envelope.Results))
-	for _, r := range envelope.Results {
-		results = append(results, FranchiseSearchResult{
-			ID:         r.ID,
-			Name:       r.Name,
-			PosterPath: r.PosterPath,
-		})
-	}
-	return results, nil
+	return tmdbsuggest.SearchCollections(ctx, c, query)
 }
 
 // GetFranchise fetches the full details of a TMDB movie collection by ID.
@@ -731,6 +660,13 @@ func (c *Client) fetchMovieList(ctx context.Context, path string, params url.Val
 		})
 	}
 	return results, nil
+}
+
+// Get performs a GET against the TMDB API and decodes the JSON body into
+// dst, with this client's key, rate limit and cache. It is what the shared
+// Discover lookups (pulse/pkg/tmdbsuggest) call.
+func (c *Client) Get(ctx context.Context, path string, params url.Values, dst any) error {
+	return c.get(ctx, path, params, dst)
 }
 
 // get performs a GET against the TMDB API, decodes the JSON body into dst,

@@ -5,10 +5,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
 
 	"github.com/beacon-stack/prism/internal/core/collection"
 	"github.com/beacon-stack/prism/internal/core/movie"
@@ -132,21 +133,6 @@ type discoverRefBody struct {
 	Detail    string `json:"detail,omitempty"     doc:"What a person is known for"`
 }
 
-type discoverSuggestInput struct {
-	Query string `query:"q" maxLength:"200" doc:"Text to match"`
-}
-
-type discoverSuggestBody struct {
-	People      []discoverRefBody `json:"people"      doc:"Matching people"`
-	Collections []discoverRefBody `json:"collections" doc:"Matching movie collections"`
-	Keywords    []discoverRefBody `json:"keywords"    doc:"Matching keywords"`
-	Companies   []discoverRefBody `json:"companies"   doc:"Matching production companies"`
-}
-
-type discoverSuggestOutput struct {
-	Body *discoverSuggestBody
-}
-
 type discoverCastBody struct {
 	ID          int    `json:"id"           doc:"TMDB person ID"`
 	Name        string `json:"name"         doc:"Actor name"`
@@ -208,9 +194,6 @@ func enrichDiscover(ctx context.Context, movieSvc *movie.Service, results []tmdb
 	}
 	return out
 }
-
-// maxSuggestions is how many of each kind a search suggests.
-const maxSuggestions = 6
 
 // firstN returns at most the first n items.
 func firstN[T any](items []T, n int) []T {
@@ -372,69 +355,14 @@ func RegisterDiscoverRoutes(api huma.API, movieSvc *movie.Service, collectionSvc
 	})
 
 	// People, collections, keywords and studios matching a search, so a
-	// search can lead somewhere other than a title.
-	huma.Register(api, huma.Operation{
-		OperationID: "discover-suggest",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/discover/suggest",
-		Summary:     "Find people, collections, keywords and studios by name",
-		Description: "A kind that TMDB fails to answer for comes back empty rather than failing the request.",
-		Tags:        []string{"Discover"},
-	}, func(ctx context.Context, input *discoverSuggestInput) (*discoverSuggestOutput, error) {
-		if tmdbClient == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "TMDB is not configured")
-		}
-		body := &discoverSuggestBody{
-			People:      []discoverRefBody{},
-			Collections: []discoverRefBody{},
-			Keywords:    []discoverRefBody{},
-			Companies:   []discoverRefBody{},
-		}
-		q := strings.TrimSpace(input.Query)
-		if q == "" {
-			return &discoverSuggestOutput{Body: body}, nil
-		}
-
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			people, err := tmdbClient.SearchPeople(ctx, q)
-			if err != nil {
-				return
-			}
-			for _, p := range firstN(people, maxSuggestions) {
-				body.People = append(body.People, discoverRefBody{ID: p.ID, Name: p.Name, ImagePath: p.ProfilePath, Detail: p.KnownForDepartment})
-			}
-		})
-		wg.Go(func() {
-			franchises, err := tmdbClient.SearchFranchises(ctx, q)
-			if err != nil {
-				return
-			}
-			for _, f := range firstN(franchises, maxSuggestions) {
-				body.Collections = append(body.Collections, discoverRefBody{ID: f.ID, Name: f.Name, ImagePath: f.PosterPath})
-			}
-		})
-		wg.Go(func() {
-			keywords, err := tmdbClient.SearchKeywords(ctx, q)
-			if err != nil {
-				return
-			}
-			for _, k := range firstN(keywords, maxSuggestions) {
-				body.Keywords = append(body.Keywords, discoverRefBody{ID: k.ID, Name: k.Name})
-			}
-		})
-		wg.Go(func() {
-			companies, err := tmdbClient.SearchCompanies(ctx, q)
-			if err != nil {
-				return
-			}
-			for _, c := range firstN(companies, maxSuggestions) {
-				body.Companies = append(body.Companies, discoverRefBody{ID: c.ID, Name: c.Name, ImagePath: c.LogoPath})
-			}
-		})
-		wg.Wait()
-		return &discoverSuggestOutput{Body: body}, nil
-	})
+	// search can lead somewhere other than a title. Shared with Pilot.
+	suggest := tmdbsuggest.Options{Kinds: []tmdbsuggest.Kind{
+		tmdbsuggest.People, tmdbsuggest.Collections, tmdbsuggest.Keywords, tmdbsuggest.Companies,
+	}}
+	if tmdbClient != nil {
+		suggest.TMDB = tmdbClient
+	}
+	tmdbsuggest.Register(api, suggest)
 
 	registerDiscoverShelves(api, movieSvc, collectionSvc, tmdbClient)
 
