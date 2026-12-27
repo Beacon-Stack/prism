@@ -7,7 +7,6 @@ import {
   useDiscoverProviders,
   useDiscoverSearch,
   useDiscoverShelves,
-  useDiscoverSuggest,
   useGenreList,
   type DiscoverResult,
 } from "@/api/discover";
@@ -22,13 +21,14 @@ import {
   DiscoverUnavailable,
 } from "@beacon-shared/Discover";
 import { discoverRegion, useDiscoverState } from "@beacon-shared/discoverState";
+import { DiscoverSuggestions } from "@beacon-shared/DiscoverSuggestions";
+import { useDiscoverSuggest } from "@beacon-shared/discoverSuggest";
 import { useAddMovie } from "@/api/movies";
 import { useLibraries } from "@/api/libraries";
 import { useQualityProfiles } from "@/api/quality-profiles";
 import Modal from "@beacon-shared/Modal";
 import DiscoverCard from "./DiscoverCard";
 import DiscoverShelves from "./DiscoverShelves";
-import SearchSuggestions from "./SearchSuggestions";
 
 // Add Movie Modal
 
@@ -276,7 +276,7 @@ export default function DiscoverPage() {
         onClearPivot={s.clearPivot}
       />
 
-      {s.searching && suggest.data && <SearchSuggestions suggestions={suggest.data} />}
+      {s.searching && suggest.data && <DiscoverSuggestions suggestions={suggest.data} />}
 
       {unavailable ? (
         <DiscoverUnavailable app="Prism" message={unavailable.detail} />

@@ -1,5 +1,7 @@
 package tmdb
 
+import "github.com/beacon-stack/pulse/pkg/tmdbsuggest"
+
 // SearchResult is a single result from the TMDB movie search endpoint.
 type SearchResult struct {
 	ID            int
@@ -22,12 +24,7 @@ type Person struct {
 }
 
 // PersonSearchResult is a single result from the TMDB person search endpoint.
-type PersonSearchResult struct {
-	ID                 int
-	Name               string
-	ProfilePath        string
-	KnownForDepartment string
-}
+type PersonSearchResult = tmdbsuggest.Person
 
 // FilmographyItem is one film entry in a person's filmography.
 type FilmographyItem struct {
@@ -39,11 +36,7 @@ type FilmographyItem struct {
 }
 
 // FranchiseSearchResult is a single result from the TMDB /search/collection endpoint.
-type FranchiseSearchResult struct {
-	ID         int
-	Name       string
-	PosterPath string
-}
+type FranchiseSearchResult = tmdbsuggest.Collection
 
 // FranchiseDetail is the full response from the TMDB /collection/{id} endpoint.
 type FranchiseDetail struct {

@@ -1,11 +1,13 @@
+import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Building2, Layers, Tag, User } from "lucide-react";
-import { pivotLink, type DiscoverRef, type DiscoverSuggestions } from "@/api/discover";
+import { pivotLink, type DiscoverRef, type DiscoverSuggestions as Suggestions } from "./discoverSuggest";
 
 // What a search matched besides titles: people, collections, keywords and
-// studios, each a link to that list of movies.
+// studios, each a link to that list of titles. Goes above the results on
+// the Discover page in Pilot and Prism.
 
-const chip: React.CSSProperties = {
+const chip: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 6,
@@ -19,7 +21,7 @@ const chip: React.CSSProperties = {
   textDecoration: "none",
 };
 
-function Group({ label, icon, refs, to }: { label: string; icon: React.ReactNode; refs: DiscoverRef[]; to: (r: DiscoverRef) => string }) {
+function Group({ label, icon, refs, to }: { label: string; icon: ReactNode; refs: DiscoverRef[]; to: (r: DiscoverRef) => string }) {
   if (refs.length === 0) return null;
   return (
     <div role="group" aria-label={label} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -37,12 +39,18 @@ function Group({ label, icon, refs, to }: { label: string; icon: React.ReactNode
   );
 }
 
-export default function SearchSuggestions({ suggestions }: { suggestions: DiscoverSuggestions }) {
+interface DiscoverSuggestionsProps {
+  suggestions: Suggestions;
+  /** Where a person leads. Default: the app's `/people/<id>` page. */
+  personLink?: (person: DiscoverRef) => string;
+}
+
+export function DiscoverSuggestions({ suggestions, personLink = (p) => `/people/${p.id}` }: DiscoverSuggestionsProps) {
   const { people, collections, keywords, companies } = suggestions;
   if (people.length + collections.length + keywords.length + companies.length === 0) return null;
   return (
     <div data-testid="search-suggestions" style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 24 }}>
-      <Group label="People" icon={<User size={12} />} refs={people} to={(r) => `/people/${r.id}`} />
+      <Group label="People" icon={<User size={12} />} refs={people} to={personLink} />
       <Group label="Collections" icon={<Layers size={12} />} refs={collections} to={(r) => pivotLink("collection", r)} />
       <Group label="Keywords" icon={<Tag size={12} />} refs={keywords} to={(r) => pivotLink("keyword", r)} />
       <Group label="Studios" icon={<Building2 size={12} />} refs={companies} to={(r) => pivotLink("company", r)} />
