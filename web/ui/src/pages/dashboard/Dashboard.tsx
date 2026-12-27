@@ -10,20 +10,17 @@ import { useQualityMovies } from "@/api/stats";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/api/client";
 import type { Movie } from "@/types";
+import {
+  DEFAULT_LIBRARY_FILTERS,
+  LibraryFilterBar,
+  filterLibrary,
+  hasLibraryFilters,
+  type LibraryFilterState,
+} from "@beacon-shared/LibraryFilters";
 import AddMovieDialog from "./AddMovieDialog";
 import BulkEditModal from "./BulkEditModal";
 
 // Shared styles
-
-const ctrlStyle: React.CSSProperties = {
-  background: "var(--color-bg-elevated)",
-  border: "1px solid var(--color-border-default)",
-  borderRadius: 6,
-  padding: "7px 11px",
-  fontSize: 13,
-  color: "var(--color-text-primary)",
-  outline: "none",
-};
 
 const thStyle: React.CSSProperties = {
   textAlign: "left",
@@ -38,10 +35,6 @@ const thStyle: React.CSSProperties = {
 
 // Types
 
-type MonitoredFilter = "all" | "monitored" | "unmonitored";
-type OnDiskFilter = "all" | "on_disk" | "missing";
-type SortField = "title" | "year" | "added_at";
-type SortDir = "asc" | "desc";
 type ViewMode = "grid" | "list";
 
 // StatusBadge
@@ -453,14 +446,7 @@ export default function Dashboard() {
     return Number(localStorage.getItem("gallery-zoom")) || 160;
   });
 
-  const [search, setSearch] = useState("");
-  const [monitoredFilter, setMonitoredFilter] =
-    useState<MonitoredFilter>("all");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [onDiskFilter, setOnDiskFilter] = useState<OnDiskFilter>("all");
-  const [libraryFilter, setLibraryFilter] = useState("");
-  const [sortField, setSortField] = useState<SortField>("title");
-  const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const [filters, setFilters] = useState<LibraryFilterState>(DEFAULT_LIBRARY_FILTERS);
   const [showAdd, setShowAdd] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -552,60 +538,20 @@ export default function Dashboard() {
   // Client-side filtering + sorting
   const filtered = useMemo(() => {
     if (!data?.movies) return [] as Movie[];
-    let result = data.movies;
-
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(
-        (m) =>
-          m.title.toLowerCase().includes(q) ||
-          m.original_title.toLowerCase().includes(q)
-      );
-    }
-
-    if (monitoredFilter !== "all") {
-      const want = monitoredFilter === "monitored";
-      result = result.filter((m) => m.monitored === want);
-    }
-
-    if (statusFilter !== "all") {
-      result = result.filter((m) => availabilityOf(m) === statusFilter);
-    }
-
-    if (onDiskFilter !== "all") {
-      const want = onDiskFilter === "on_disk";
-      result = result.filter((m) => !!m.path === want);
-    }
-
-    if (libraryFilter) {
-      result = result.filter((m) => m.library_id === libraryFilter);
-    }
+    let movies = data.movies;
 
     // Quality tier filter (from URL params, set by StatsPage tier clicks)
     if (qualityMovieIds) {
       const idSet = new Set(qualityMovieIds);
-      result = result.filter((m) => idSet.has(m.id));
+      movies = movies.filter((m) => idSet.has(m.id));
     }
 
-    return [...result].sort((a, b) => {
-      let cmp = 0;
-      if (sortField === "title") cmp = a.title.localeCompare(b.title);
-      else if (sortField === "year") cmp = (a.year || 0) - (b.year || 0);
-      else if (sortField === "added_at")
-        cmp = a.added_at.localeCompare(b.added_at);
-      return sortDir === "asc" ? cmp : -cmp;
+    return filterLibrary(movies, filters, {
+      otherTitles: (m) => [m.original_title],
+      status: availabilityOf,
+      onDisk: (m) => !!m.path,
     });
-  }, [
-    data?.movies,
-    search,
-    monitoredFilter,
-    statusFilter,
-    onDiskFilter,
-    libraryFilter,
-    qualityMovieIds,
-    sortField,
-    sortDir,
-  ]);
+  }, [data?.movies, filters, qualityMovieIds]);
 
   function handleViewMode(mode: ViewMode) {
     setViewMode(mode);
@@ -618,22 +564,13 @@ export default function Dashboard() {
   }
 
   function clearFilters() {
-    setSearch("");
-    setMonitoredFilter("all");
-    setStatusFilter("all");
-    setOnDiskFilter("all");
-    setLibraryFilter("");
+    // The sort order isn't a filter, so it stays as chosen.
+    setFilters((f) => ({ ...DEFAULT_LIBRARY_FILTERS, sortField: f.sortField, sortDir: f.sortDir }));
     clearQualityFilter();
   }
 
   const totalCount = data?.total ?? 0;
-  const hasFilters =
-    !!search ||
-    monitoredFilter !== "all" ||
-    statusFilter !== "all" ||
-    onDiskFilter !== "all" ||
-    !!libraryFilter ||
-    hasQualityFilter;
+  const hasFilters = hasLibraryFilters(filters) || hasQualityFilter;
 
   return (
     <div style={{ padding: 24 }}>
@@ -719,116 +656,13 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Filter bar */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 8,
-          marginBottom: 20,
-          alignItems: "center",
-        }}
+      <LibraryFilterBar
+        state={filters}
+        onChange={setFilters}
+        statuses={statuses.map((s) => ({ value: s, label: AVAILABILITY[s].label }))}
+        libraries={libraries}
+        onDisk
       >
-        {/* Search */}
-        <input
-          type="search"
-          placeholder="Search by title…"
-          value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
-          style={{ ...ctrlStyle, minWidth: 180 }}
-          onFocus={(e) => {
-            (e.currentTarget as HTMLInputElement).style.borderColor =
-              "var(--color-accent)";
-          }}
-          onBlur={(e) => {
-            (e.currentTarget as HTMLInputElement).style.borderColor =
-              "var(--color-border-default)";
-          }}
-        />
-
-        {/* Monitored */}
-        <select
-          value={monitoredFilter}
-          onChange={(e) =>
-            setMonitoredFilter(e.currentTarget.value as MonitoredFilter)
-          }
-          style={{ ...ctrlStyle, cursor: "pointer" }}
-        >
-          <option value="all">All monitored</option>
-          <option value="monitored">Monitored</option>
-          <option value="unmonitored">Unmonitored</option>
-        </select>
-
-        {/* Status */}
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.currentTarget.value)}
-          style={{ ...ctrlStyle, cursor: "pointer" }}
-        >
-          <option value="all">All statuses</option>
-          {statuses.map((s) => (
-            <option key={s} value={s}>
-              {AVAILABILITY[s].label}
-            </option>
-          ))}
-        </select>
-
-        {/* On disk */}
-        <select
-          value={onDiskFilter}
-          onChange={(e) =>
-            setOnDiskFilter(e.currentTarget.value as OnDiskFilter)
-          }
-          style={{ ...ctrlStyle, cursor: "pointer" }}
-        >
-          <option value="all">All files</option>
-          <option value="on_disk">On disk</option>
-          <option value="missing">Missing</option>
-        </select>
-
-        {/* Library — only shown when multiple libraries exist */}
-        {libraries && libraries.length > 1 && (
-          <select
-            value={libraryFilter}
-            onChange={(e) => setLibraryFilter(e.currentTarget.value)}
-            style={{ ...ctrlStyle, cursor: "pointer" }}
-          >
-            <option value="">All libraries</option>
-            {libraries.map((lib) => (
-              <option key={lib.id} value={lib.id}>
-                {lib.name}
-              </option>
-            ))}
-          </select>
-        )}
-
-        {/* Sort field */}
-        <select
-          value={sortField}
-          onChange={(e) => setSortField(e.currentTarget.value as SortField)}
-          style={{ ...ctrlStyle, cursor: "pointer" }}
-        >
-          <option value="title">Title</option>
-          <option value="year">Year</option>
-          <option value="added_at">Date Added</option>
-        </select>
-
-        {/* Sort direction */}
-        <button
-          onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-          title={sortDir === "asc" ? "Ascending — click to flip" : "Descending — click to flip"}
-          style={{
-            ...ctrlStyle,
-            cursor: "pointer",
-            padding: "7px 10px",
-            fontFamily: "var(--font-family-mono)",
-            fontSize: 12,
-            color: "var(--color-text-secondary)",
-          }}
-        >
-          {sortDir === "asc" ? "A→Z" : "Z→A"}
-        </button>
-
         {/* Quality filter chip */}
         {hasQualityFilter && (
           <div
@@ -949,7 +783,7 @@ export default function Dashboard() {
             <List size={16} strokeWidth={1.5} />
           </button>
         </div>
-      </div>
+      </LibraryFilterBar>
 
       {/* Content */}
       {isLoading ? (
