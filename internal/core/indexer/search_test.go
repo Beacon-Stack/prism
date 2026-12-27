@@ -233,8 +233,10 @@ func TestHealth_SurvivesRestart(t *testing.T) {
 	if !restarted.health.struggling("cf") {
 		t.Error("a restarted service forgot the indexer keeps missing")
 	}
-	settings.set(healthSettingKey, "not json")
-	if err := newSearchService(t, nil, settings).LoadHealth(context.Background()); err == nil {
+	// Its own store: the searches above may still be saving to the first.
+	junk := newSettings()
+	junk.set(healthSettingKey, "not json")
+	if err := newSearchService(t, nil, junk).LoadHealth(context.Background()); err == nil {
 		t.Error("junk should be reported so the caller can log it and start fresh")
 	}
 }
