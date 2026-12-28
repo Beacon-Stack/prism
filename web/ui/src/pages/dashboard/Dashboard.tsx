@@ -15,7 +15,7 @@ import {
   LibraryFilterBar,
   filterLibrary,
   hasLibraryFilters,
-  type LibraryFilterState,
+  useLibraryFilters,
 } from "@beacon-shared/LibraryFilters";
 import AddMovieDialog from "./AddMovieDialog";
 import BulkEditModal from "./BulkEditModal";
@@ -32,6 +32,13 @@ const thStyle: React.CSSProperties = {
   color: "var(--color-text-muted)",
   whiteSpace: "nowrap",
 };
+
+// addedOn writes the day a movie was added, e.g. "Dec 25, 2026".
+function addedOn(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
 
 // Types
 
@@ -69,11 +76,14 @@ function PosterCard({
   selectionMode,
   isSelected,
   onToggle,
+  showAdded,
 }: {
   movie: Movie;
   selectionMode: boolean;
   isSelected: boolean;
   onToggle: (id: string) => void;
+  // Shown while the grid is sorted by date added, so the order can be read.
+  showAdded: boolean;
 }) {
   const navigate = useNavigate();
   const onDisk = !!movie.path;
@@ -240,6 +250,11 @@ function PosterCard({
           )}
           <StatusBadge movie={movie} />
         </div>
+        {showAdded && (
+          <p style={{ margin: "3px 0 0", fontSize: 11, color: "var(--color-text-muted)" }}>
+            Added {addedOn(movie.added_at)}
+          </p>
+        )}
       </div>
     </div>
   );
@@ -353,6 +368,19 @@ function ListRow({
         {movie.year || "—"}
       </td>
 
+      {/* Added */}
+      <td
+        style={{
+          padding: "0 16px",
+          height: 60,
+          color: "var(--color-text-muted)",
+          fontSize: 12,
+          whiteSpace: "nowrap",
+        }}
+      >
+        {addedOn(movie.added_at)}
+      </td>
+
       {/* Status */}
       <td style={{ padding: "0 16px", height: 60 }}>
         <StatusBadge movie={movie} />
@@ -446,7 +474,7 @@ export default function Dashboard() {
     return Number(localStorage.getItem("gallery-zoom")) || 160;
   });
 
-  const [filters, setFilters] = useState<LibraryFilterState>(DEFAULT_LIBRARY_FILTERS);
+  const [filters, setFilters] = useLibraryFilters();
   const [showAdd, setShowAdd] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -892,6 +920,7 @@ export default function Dashboard() {
                 selectionMode={selectionMode}
                 isSelected={selectedIds.has(movie.id)}
                 onToggle={toggleSelect}
+                showAdded={filters.sortField === "added_at"}
               />
             </div>
           ))}
@@ -919,6 +948,7 @@ export default function Dashboard() {
                 <th style={thStyle} />
                 <th style={thStyle}>Title</th>
                 <th style={thStyle}>Year</th>
+                <th style={thStyle}>Added</th>
                 <th style={thStyle}>Status</th>
                 <th style={thStyle}>Monitored</th>
                 <th style={thStyle}>File</th>
