@@ -6,9 +6,13 @@ package mediaservers
 import (
 	"context"
 	"log/slog"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/internal/registry"
 )
 
@@ -19,6 +23,21 @@ type Dispatcher struct {
 	reg    *registry.Registry
 	bus    *events.Bus
 	logger *slog.Logger
+
+	refreshes *instrument.Calls // nil until Instrument
+}
+
+// Instrument counts and times the library refreshes asked of media
+// servers. Servers are labelled by id; prism_media_server_info
+// (internal/appmetrics) gives each id its name. Call it once, before
+// Subscribe.
+func (d *Dispatcher) Instrument(reg prometheus.Registerer) {
+	d.refreshes = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_media_server_refreshes_total",
+		Help:     "Times a media server was told to pick up an imported file, by outcome (ok, timeout, cancelled, failed).",
+		Duration: "prism_media_server_refresh_duration_seconds",
+		Labels:   []string{"media_server_id"},
+	})
 }
 
 // NewDispatcher creates a Dispatcher. Call Subscribe() to start receiving events.
@@ -66,7 +85,10 @@ func (d *Dispatcher) handle(ctx context.Context, e events.Event) {
 			"path", destPath,
 		)
 
-		if err := ms.RefreshLibrary(ctx, destPath); err != nil {
+		start := time.Now()
+		err = ms.RefreshLibrary(ctx, destPath)
+		d.refreshes.Done(start, instrument.Outcome(ctx, err), row.ID)
+		if err != nil {
 			d.logger.Warn("mediaserver dispatcher: refresh failed",
 				"id", row.ID,
 				"kind", row.Kind,

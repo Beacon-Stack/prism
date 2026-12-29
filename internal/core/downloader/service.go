@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/pkg/plugin"
 )
@@ -56,6 +58,21 @@ type Service struct {
 	reg   *registry.Registry
 	bus   *events.Bus
 	cache sync.Map // config ID → plugin.DownloadClient
+
+	submissions *instrument.Calls // nil until Instrument
+}
+
+// Instrument counts and times the releases handed to download clients.
+// Clients are labelled by id; prism_download_client_info
+// (internal/appmetrics) gives each id its name. Call it once, before the
+// service is used.
+func (s *Service) Instrument(reg prometheus.Registerer) {
+	s.submissions = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_download_client_submissions_total",
+		Help:     "Releases handed to a download client, by outcome (ok, timeout, cancelled, failed). no_client, with download_client_id none, is a release no enabled client can take.",
+		Duration: "prism_download_client_submission_duration_seconds",
+		Labels:   []string{"download_client_id"},
+	})
 }
 
 // NewService creates a new Service.
@@ -250,7 +267,9 @@ func (s *Service) Add(ctx context.Context, r plugin.Release, allowedIDs []string
 			continue
 		}
 
+		start := time.Now()
 		itemID, err := client.Add(ctx, r)
+		s.submissions.Done(start, instrument.Outcome(ctx, err), cfg.ID)
 		if err != nil {
 			return "", "", fmt.Errorf("adding release to %q (%s): %w", cfg.Name, cfg.Kind, err)
 		}
@@ -263,6 +282,7 @@ func (s *Service) Add(ctx context.Context, r plugin.Release, allowedIDs []string
 		return cfg.ID, itemID, nil
 	}
 
+	s.submissions.Count("no_client", "none")
 	return "", "", ErrNoCompatibleClient
 }
 

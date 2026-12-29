@@ -15,15 +15,17 @@ type Job struct {
 	// Interval is how often the job runs.
 	Interval time.Duration
 	// Fn is the work to perform. It receives a context that is cancelled when
-	// the scheduler is stopped.
-	Fn func(ctx context.Context)
+	// the scheduler is stopped. The error it returns only marks the run as
+	// failed in the metrics; Fn logs its own problems.
+	Fn func(ctx context.Context) error
 }
 
 // Scheduler runs a set of Jobs at their configured intervals.
 // Jobs run sequentially within their own goroutine; they do not block each other.
 type Scheduler struct {
-	jobs   []Job
-	logger *slog.Logger
+	jobs    []Job
+	logger  *slog.Logger
+	metrics *taskMetrics // nil until Instrument
 }
 
 // New creates a Scheduler.
@@ -52,11 +54,17 @@ func (s *Scheduler) Jobs() []Job {
 func (s *Scheduler) RunNow(ctx context.Context, name string) error {
 	for _, j := range s.jobs {
 		if j.Name == name {
-			go j.Fn(context.WithoutCancel(ctx))
+			go s.run(context.WithoutCancel(ctx), j)
 			return nil
 		}
 	}
 	return fmt.Errorf("task %q not found", name)
+}
+
+// run does one run of a job.
+func (s *Scheduler) run(ctx context.Context, j Job) {
+	finished := s.metrics.started(j.Name)
+	finished(j.Fn(ctx))
 }
 
 // Start launches all jobs and blocks until ctx is cancelled.
@@ -73,7 +81,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					j.Fn(ctx)
+					s.run(ctx, j)
 				}
 			}
 		}()

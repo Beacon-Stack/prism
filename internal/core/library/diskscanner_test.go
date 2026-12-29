@@ -222,15 +222,15 @@ func TestMarshalTags(t *testing.T) {
 
 func TestDiskFree_TempDir(t *testing.T) {
 	dir := t.TempDir()
-	free := diskFree(dir)
+	free := DiskFree(dir)
 	if free <= 0 {
-		t.Errorf("diskFree(%q) = %d, want > 0", dir, free)
+		t.Errorf("DiskFree(%q) = %d, want > 0", dir, free)
 	}
 }
 
 func TestDiskFree_NonExistent(t *testing.T) {
-	free := diskFree("/definitely-does-not-exist-xyz")
+	free := DiskFree("/definitely-does-not-exist-xyz")
 	if free != -1 {
-		t.Errorf("diskFree(nonexistent) = %d, want -1", free)
+		t.Errorf("DiskFree(nonexistent) = %d, want -1", free)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
 	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+	"github.com/beacon-stack/pulse/pkg/metrics"
 	"github.com/beacon-stack/pulse/pkg/notify"
 	"github.com/beacon-stack/pulse/pkg/notify/notifyapi"
 
@@ -108,6 +109,8 @@ type RouterConfig struct {
 	WSHub                    *ws.Hub
 	Bus                      *events.Bus
 	PulseSyncHandler         http.HandlerFunc
+	TMDBMetrics              *tmdb.Metrics     // for the client a newly saved TMDB key creates; nil-able
+	Metrics                  *metrics.Registry // what GET /metrics serves; nil leaves the route out
 }
 
 // NewRouter builds and returns the application HTTP handler.
@@ -119,6 +122,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Use(middleware.SecurityHeaders)
 	r.Use(middleware.MaxRequestBodySize(1 << 20)) // 1 MiB max request body
 	r.Use(beaconlog.RequestLogger(cfg.Logger, beaconlog.RequestOptions{}))
+	// Outside Recovery, so the 500 a panic becomes is counted.
+	r.Use(cfg.Metrics.Middleware)
 	r.Use(middleware.Recovery(cfg.Logger))
 
 	// Who may use the app (pulse/pkg/auth): by default the local network
@@ -135,6 +140,14 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	// Everything registered on protected goes through the gate. It is
 	// attached per route, not by path prefix, so nothing routes around it.
 	protected := r.With(gate.Middleware)
+
+	// Metrics for Prometheus. Behind the gate like everything else: the
+	// figures describe the library and name the services in use. A scraper
+	// on the local network gets in as any local caller does; one elsewhere
+	// sends the API key (X-Api-Key, or ?apikey=).
+	if cfg.Metrics != nil {
+		protected.Method(http.MethodGet, "/metrics", cfg.Metrics.Handler())
+	}
 
 	// WebSocket event stream. On chi directly so the upgrade bypasses huma.
 	if cfg.WSHub != nil {
@@ -186,7 +199,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	oapi.Security = []map[string][]string{{"ApiKeyAuth": {}}}
 
 	authapi.Register(humaAPI, gate)
-	v1.RegisterSystemRoutes(humaAPI, cfg.StartTime, cfg.DBType, cfg.DBPath, cfg.ConfigFile, cfg.TMDBKeyIsDefault, cfg.Auth.Value(), cfg.MovieService, cfg.Logger)
+	v1.RegisterSystemRoutes(humaAPI, cfg.StartTime, cfg.DBType, cfg.DBPath, cfg.ConfigFile, cfg.TMDBKeyIsDefault, cfg.Auth.Value(), cfg.MovieService, cfg.TMDBMetrics, cfg.Logger)
 	v1.RegisterUpdateRoutes(humaAPI)
 
 	if cfg.LogSystem != nil {

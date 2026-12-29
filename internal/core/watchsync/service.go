@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/prism/internal/core/mediaserver"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/pkg/plugin"
 )
@@ -40,6 +42,18 @@ type Service struct {
 	movieSvc *movie.Service
 	reg      *registry.Registry
 	logger   *slog.Logger
+	reads    *instrument.Calls // nil until Instrument
+}
+
+// Instrument counts and times reads of media servers' watch history. Call
+// it once, before the first Sync.
+func (s *Service) Instrument(reg prometheus.Registerer) {
+	s.reads = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_watch_history_reads_total",
+		Help:     "Reads of a media server's watch history, by outcome (ok, timeout, cancelled, failed).",
+		Duration: "prism_watch_history_read_duration_seconds",
+		Labels:   []string{"media_server_id"},
+	})
 }
 
 // NewService creates a new watch sync service.
@@ -71,7 +85,9 @@ func (s *Service) Sync(ctx context.Context) error {
 		// the last sync: a play of a movie added to the library afterwards
 		// is then still picked up. Plays already stored are skipped by the
 		// insert.
+		start := time.Now()
 		events, err := wp.WatchHistory(ctx, time.Time{})
+		s.reads.Done(start, instrument.Outcome(ctx, err), cfg.ID)
 		if err != nil {
 			s.logger.Warn("watch history fetch failed", "id", cfg.ID, "kind", cfg.Kind, "error", err)
 			syncErrors = append(syncErrors, err)

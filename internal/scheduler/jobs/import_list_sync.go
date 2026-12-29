@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -14,7 +15,7 @@ func ImportListSync(svc *importlist.Service, logger *slog.Logger) scheduler.Job 
 	return scheduler.Job{
 		Name:     "import_list_sync",
 		Interval: 6 * time.Hour,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			logger.Info("task started", "task", "import_list_sync")
 			start := time.Now()
 
@@ -35,6 +36,10 @@ func ImportListSync(svc *importlist.Service, logger *slog.Logger) scheduler.Job 
 					"error", e,
 				)
 			}
+			if n := len(result.Errors); n > 0 {
+				return fmt.Errorf("import list sync had %d error(s)", n)
+			}
+			return nil
 		},
 	}
 }

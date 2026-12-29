@@ -105,6 +105,8 @@ type Service struct {
 
 	health       indexerHealth // which indexers keep missing (search.go)
 	healthSaveMu sync.Mutex
+
+	metrics *searchMetrics // nil until Instrument (metrics.go)
 }
 
 // NewService creates a new Service.
@@ -346,7 +348,9 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 				resultsCh <- indexerResult{indexerID: cfg.ID, indexerName: cfg.Name, err: err}
 				return
 			}
+			start := time.Now()
 			releases, err := idx.GetRecent(sctx)
+			s.metrics.done(ctx, start, cfg.ID, "recent", len(releases), err)
 			resultsCh <- indexerResult{
 				indexerID:   cfg.ID,
 				indexerName: cfg.Name,

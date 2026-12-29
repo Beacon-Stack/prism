@@ -22,10 +22,11 @@ func (i *Integration) SyncHandler(indexerSvc *indexer.Service, dlSvc *downloader
 		}
 
 		go func() {
-			if err := i.SyncIndexers(context.Background(), indexerSvc); err != nil {
+			ctx := context.Background()
+			if err := i.counted(ctx, "indexers", i.SyncIndexers(ctx, indexerSvc)); err != nil {
 				i.logger.Warn("pulse: push-triggered indexer sync failed", "error", err)
 			}
-			if err := i.SyncDownloadClients(context.Background(), dlSvc); err != nil {
+			if err := i.counted(ctx, "download_clients", i.SyncDownloadClients(ctx, dlSvc)); err != nil {
 				i.logger.Warn("pulse: push-triggered download client sync failed", "error", err)
 			}
 		}()

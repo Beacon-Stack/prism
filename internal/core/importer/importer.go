@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/prism/internal/core/downloadhandling"
 	"github.com/beacon-stack/prism/internal/core/mediainfo"
@@ -28,6 +29,7 @@ import (
 	"github.com/beacon-stack/prism/internal/db"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/pkg/plugin"
 )
 
@@ -53,6 +55,18 @@ type Service struct {
 	dh       *downloadhandling.Service
 	mediaSvc *mediainfo.Service // nil = no scanning
 	subs     *subtitles.Client  // nil-able; tells Morse about imported files
+	imports  *instrument.Calls  // nil until Instrument
+}
+
+// Instrument counts and times imports. Call it once, before Subscribe.
+func (s *Service) Instrument(reg prometheus.Registerer) {
+	s.imports = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_imports_total",
+		Help:     "Downloads brought into the library, by outcome (ok, cancelled, failed).",
+		Duration: "prism_import_duration_seconds",
+		// A hard link takes no time; a copy to another disk takes minutes.
+		Buckets: []float64{0.1, 0.5, 1, 5, 15, 60, 300, 900, 3600},
+	})
 }
 
 // SetSubtitles makes the importer ask the subtitle service to keep each
@@ -170,11 +184,16 @@ func (s *Service) ImportFromHaulRecord(ctx context.Context, movieID, contentPath
 	// grab_id field is "" (callers can detect synthetic imports
 	// that way).
 	grab := dbgen.GrabHistory{MovieID: movieID}
-	return s.runImport(ctx, grab, contentPath, "")
+	start := time.Now()
+	err := s.runImport(ctx, grab, contentPath, "")
+	s.imports.Done(start, instrument.Outcome(ctx, err))
+	return err
 }
 
 // importFile performs the full import pipeline for a single completed download.
-func (s *Service) importFile(ctx context.Context, grabID, contentPath string) error {
+func (s *Service) importFile(ctx context.Context, grabID, contentPath string) (err error) {
+	start := time.Now()
+	defer func() { s.imports.Done(start, instrument.Outcome(ctx, err)) }()
 	s.logger.Info("import started", "grab_id", grabID, "content_path", contentPath)
 
 	// Load context from DB

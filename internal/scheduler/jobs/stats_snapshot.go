@@ -15,7 +15,7 @@ func StatsSnapshot(svc *stats.Service, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name:     "stats_snapshot",
 		Interval: 24 * time.Hour,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			logger.Info("task started", "task", "stats_snapshot")
 			start := time.Now()
 
@@ -25,7 +25,7 @@ func StatsSnapshot(svc *stats.Service, logger *slog.Logger) scheduler.Job {
 					"error", err,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
-				return
+				return err
 			}
 
 			if err := svc.PruneSnapshots(ctx, 90*24*time.Hour); err != nil {
@@ -36,6 +36,7 @@ func StatsSnapshot(svc *stats.Service, logger *slog.Logger) scheduler.Job {
 				"task", "stats_snapshot",
 				"duration_ms", time.Since(start).Milliseconds(),
 			)
+			return nil
 		},
 	}
 }

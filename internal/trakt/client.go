@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/internal/safedialer"
 )
 
@@ -26,6 +29,17 @@ type Client struct {
 	baseURL  string // overridable in tests; defaults to baseURL constant
 	http     *http.Client
 	logger   *slog.Logger
+	calls    *instrument.Calls // nil until Instrument
+}
+
+// Instrument counts and times requests to Trakt. Call it once, before
+// the client is used.
+func (c *Client) Instrument(reg prometheus.Registerer) {
+	c.calls = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_trakt_requests_total",
+		Help:     "Requests sent to Trakt, by outcome (ok, not_found, unauthorized, rate_limited, http_error, timeout, cancelled, failed).",
+		Duration: "prism_trakt_request_duration_seconds",
+	})
 }
 
 // New creates a new Trakt client. clientID is the Trakt API key
@@ -154,7 +168,7 @@ func (c *Client) GetBoxOffice(ctx context.Context) ([]Movie, error) {
 	return movies, nil
 }
 
-func (c *Client) get(ctx context.Context, path string, dst any) error {
+func (c *Client) get(ctx context.Context, path string, dst any) (err error) {
 	reqURL := c.baseURL + path
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -170,11 +184,14 @@ func (c *Client) get(ctx context.Context, path string, dst any) error {
 		slog.String("path", path),
 	)
 
+	start, status := time.Now(), 0
+	defer func() { c.calls.Done(start, instrument.HTTPOutcome(ctx, status, err)) }()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("http %d", resp.StatusCode)

@@ -16,10 +16,12 @@ func AvailabilityRefresh(svc *availability.Service, logger *slog.Logger) schedul
 	return scheduler.Job{
 		Name:     "availability_refresh",
 		Interval: 2 * time.Minute,
-		Fn: func(ctx context.Context) {
-			if err := svc.Refresh(ctx); err != nil {
+		Fn: func(ctx context.Context) error {
+			err := svc.Refresh(ctx)
+			if err != nil {
 				logger.Warn("task failed", "task", "availability_refresh", "error", err)
 			}
+			return err
 		},
 	}
 }

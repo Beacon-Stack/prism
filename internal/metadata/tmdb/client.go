@@ -14,9 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/time/rate"
 
 	"github.com/beacon-stack/pulse/pkg/tmdbsuggest"
+
+	"github.com/beacon-stack/prism/internal/instrument"
 )
 
 const (
@@ -45,6 +48,49 @@ type Client struct {
 	logger  *slog.Logger
 	limiter *rate.Limiter
 	cache   *responseCache
+
+	metrics *Metrics // nil leaves requests uncounted
+}
+
+// Metrics counts and times requests to TMDB, and the lookups answered
+// from the cache instead. It is apart from the Client because saving a
+// new key replaces the client, and the counts go on.
+type Metrics struct {
+	calls     *instrument.Calls
+	cacheHits prometheus.Counter
+}
+
+// NewMetrics registers the metrics on reg. Call it once.
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		calls: instrument.NewCalls(reg, instrument.Opts{
+			Total:    "prism_tmdb_requests_total",
+			Help:     "Requests sent to TMDB, by outcome (ok, not_found, unauthorized, rate_limited, http_error, timeout, cancelled, failed).",
+			Duration: "prism_tmdb_request_duration_seconds",
+		}),
+		cacheHits: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "prism_tmdb_cache_hits_total",
+			Help: "TMDB lookups answered from Prism's cache, without a request.",
+		}),
+	}
+	reg.MustRegister(m.cacheHits)
+	return m
+}
+
+// CountIn makes the client report its requests to m, which may be nil.
+// Call it before the client is used.
+func (c *Client) CountIn(m *Metrics) { c.metrics = m }
+
+func (m *Metrics) cacheHit() {
+	if m != nil {
+		m.cacheHits.Inc()
+	}
+}
+
+func (m *Metrics) done(start time.Time, outcome string) {
+	if m != nil {
+		m.calls.Done(start, outcome)
+	}
 }
 
 // New creates a new TMDB client.
@@ -671,7 +717,7 @@ func (c *Client) Get(ctx context.Context, path string, params url.Values, dst an
 
 // get performs a GET against the TMDB API, decodes the JSON body into dst,
 // and returns a structured error on non-200 responses.
-func (c *Client) get(ctx context.Context, path string, params url.Values, dst any) error {
+func (c *Client) get(ctx context.Context, path string, params url.Values, dst any) (err error) {
 	if params == nil {
 		params = url.Values{}
 	}
@@ -681,6 +727,7 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 	cacheKey := path + "?" + params.Encode()
 	if c.cache != nil {
 		if body, ok := c.cache.get(cacheKey); ok {
+			c.metrics.cacheHit()
 			if err := json.Unmarshal(body, dst); err != nil {
 				return fmt.Errorf("decoding cached response: %w", err)
 			}
@@ -709,11 +756,14 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 		}
 	}
 
+	start, status := time.Now(), 0
+	defer func() { c.metrics.done(start, instrument.HTTPOutcome(ctx, status, err)) }()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
