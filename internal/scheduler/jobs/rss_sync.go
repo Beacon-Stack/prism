@@ -30,7 +30,7 @@ func RSSSync(
 	return scheduler.Job{
 		Name:     "rss_sync",
 		Interval: 15 * time.Minute,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			logger.Info("task started", "task", "rss_sync")
 			start := time.Now()
 
@@ -41,7 +41,7 @@ func RSSSync(
 					"error", err,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
-				return
+				return err
 			}
 
 			logger.Info("task finished",
@@ -49,6 +49,7 @@ func RSSSync(
 				"grabbed", grabbed,
 				"duration_ms", time.Since(start).Milliseconds(),
 			)
+			return nil
 		},
 	}
 }

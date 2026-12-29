@@ -19,10 +19,12 @@ import (
 	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/beacon-stack/pulse/pkg/log/plugins/file"
 	"github.com/beacon-stack/pulse/pkg/log/plugins/loki"
+	"github.com/beacon-stack/pulse/pkg/metrics"
 	"github.com/beacon-stack/pulse/pkg/notify"
 
 	"github.com/beacon-stack/prism/internal/api"
 	"github.com/beacon-stack/prism/internal/api/ws"
+	"github.com/beacon-stack/prism/internal/appmetrics"
 	"github.com/beacon-stack/prism/internal/availability"
 	"github.com/beacon-stack/prism/internal/config"
 	"github.com/beacon-stack/prism/internal/core/activity"
@@ -132,6 +134,12 @@ func run() error {
 		Level:   cfg.Log.Level,
 		Format:  cfg.Log.Format,
 	})
+	// What /metrics serves. The logger is wrapped first, so every line
+	// written from here on is counted by level. Each service that calls
+	// something outside Prism is instrumented where it is created below,
+	// before anything can use it.
+	appMetrics := metrics.New(metrics.Options{App: "prism", Version: version.Version, BuildTime: version.BuildTime})
+	logger = appMetrics.WrapLogger(logger)
 	slog.SetDefault(logger)
 	defer logSystem.Close(context.Background())
 
@@ -302,9 +310,11 @@ func run() error {
 		logger.Info("Trakt client ID configured", "source", traktSource)
 	}
 
+	tmdbMetrics := tmdb.NewMetrics(appMetrics.Registerer())
 	var rawTMDB *tmdb.Client
 	if effectiveTMDBKey != "" {
 		rawTMDB = tmdb.New(effectiveTMDBKey, logger)
+		rawTMDB.CountIn(tmdbMetrics)
 		logger.Info("TMDB metadata client configured", "source", tmdbSource)
 	} else {
 		logger.Warn("TMDB metadata client disabled — no baked default and no Settings override",
@@ -330,13 +340,16 @@ func run() error {
 	blocklistSvc := blocklist.NewService(queries)
 	indexerRL := ratelimit.New()
 	indexerSvc := indexer.NewService(queries, registry.Default, bus, indexerRL)
+	indexerSvc.Instrument(appMetrics.Registerer())
 	// Remember which indexers keep missing across restarts, so the first
 	// searches after a deploy don't give them the full wait again.
 	if err := indexerSvc.LoadHealth(context.Background()); err != nil {
 		logger.Warn("could not restore indexer health; starting fresh", "error", err)
 	}
 	downloaderSvc := downloader.NewService(queries, registry.Default, bus)
+	downloaderSvc.Instrument(appMetrics.Registerer())
 	queueSvc := queue.NewService(queries, downloaderSvc, bus, logger)
+	queueSvc.Instrument(appMetrics.Registerer())
 	queueSvc.SetSeedRecorder(indexerSvc)
 
 	tagSvc := tag.NewService(queries)
@@ -384,11 +397,13 @@ func run() error {
 		logger.Info("mediainfo scanner unavailable — ffprobe not found; set mediainfo.ffprobe_path in config or install ffprobe")
 	}
 	mediainfoSvc := mediainfo.NewService(mediainfoScanner, queries, logger)
+	mediainfoSvc.Instrument(appMetrics.Registerer())
 
 	activitySvc := activity.NewService(queries, logger)
 	activitySvc.Subscribe(bus)
 
 	importerSvc := importer.NewService(queries, bus, logger, mmSvc, dhSvc, mediainfoSvc, database.SQL)
+	importerSvc.Instrument(appMetrics.Registerer())
 	importerSvc.Subscribe()
 
 	seedEnforcerSvc := seedenforcer.NewService(queries, indexerSvc, downloaderSvc, bus, logger)
@@ -396,6 +411,7 @@ func run() error {
 
 	mediaServerSvc := mediaserver.NewService(queries, registry.Default)
 	msDispatcher := mediaservers.NewDispatcher(queries, registry.Default, bus, logger)
+	msDispatcher.Instrument(appMetrics.Registerer())
 	msDispatcher.Subscribe()
 
 	plexSyncSvc := plexsync.NewService(mediaServerSvc, movieSvc, queries)
@@ -407,6 +423,7 @@ func run() error {
 		}
 	}()
 	watchSyncSvc := watchsync.NewService(queries, mediaServerSvc, movieSvc, registry.Default, logger)
+	watchSyncSvc.Instrument(appMetrics.Registerer())
 
 	healthSvc := health.NewService(librarySvc, downloaderSvc, indexerSvc, logger)
 
@@ -425,6 +442,7 @@ func run() error {
 			indexerSvc, movieSvc, downloaderSvc,
 			blocklistSvc, qualitySvc, cfSvc, tagSvc, bus, logger,
 		)
+		autoSvc.Instrument(appMetrics.Registerer())
 		autoSvc.SetSeedChecker(seedcheck.NewService(downloaderSvc))
 	}
 
@@ -432,10 +450,12 @@ func run() error {
 	var traktClient *trakt.Client
 	if !cfg.Trakt.ClientID.IsEmpty() {
 		traktClient = trakt.New(cfg.Trakt.ClientID.Value(), logger)
+		traktClient.Instrument(appMetrics.Registerer())
 	}
 
 	// Import list service
 	importListSvc := importlist.NewService(queries, registry.Default, movieSvc, autoSvc, rawTMDB, traktClient, logger)
+	importListSvc.Instrument(appMetrics.Registerer())
 
 	// Scheduler
 	// Load queue poll interval from download handling settings. Default to 60s
@@ -457,6 +477,7 @@ func run() error {
 	sched.Add(jobs.WatchSync(watchSyncSvc, logger))
 	sched.Add(jobs.AvailabilityRefresh(availabilitySvc, logger))
 	sched.Add(jobs.RecycleBinCleanup(recycleSvc, logger))
+	sched.Instrument(appMetrics.Registerer())
 
 	// Pulse integration (optional)
 	cfgrrIntegration, err := pulse.New(cfg.Pulse, cfg.Server.Host, cfg.Server.Port, cfg.Auth.APIKey.Value(), logger)
@@ -465,6 +486,7 @@ func run() error {
 	}
 	if cfgrrIntegration != nil {
 		defer cfgrrIntegration.Close()
+		cfgrrIntegration.Instrument(appMetrics.Registerer())
 	}
 
 	// Subtitles: Morse, when the Pulse this app is connected to has one.
@@ -481,6 +503,7 @@ func run() error {
 			}
 			return subtitles.Endpoint{}, false, nil
 		}, nil, logger)
+		subs.Instrument(appMetrics.Registerer())
 		importerSvc.SetSubtitles(subs)
 		movieSvc.SetSubtitles(subs)
 		librarySvc.SetSubtitles(subs)
@@ -502,6 +525,7 @@ func run() error {
 		logger.Error("notifications unavailable", "error", err)
 		os.Exit(1)
 	}
+	notifyOutbox.Instrument(appMetrics.Registerer())
 
 	// Who may use the app. Settings live in auth.json beside the database.
 	gate, err := auth.Open(auth.Options{
@@ -521,6 +545,21 @@ func run() error {
 	default:
 		logger.Info("no login: the local network gets in, other addresses are refused")
 	}
+
+	appMetrics.DB(database.SQL, "main")
+	appmetrics.Register(appMetrics, appmetrics.Deps{
+		Q:               queries,
+		Bus:             bus,
+		Movies:          movieSvc,
+		Stats:           statsSvc,
+		Availability:    availabilitySvc,
+		Queue:           queueSvc,
+		Indexers:        indexerSvc,
+		Health:          healthSvc,
+		MediaInfo:       mediainfoSvc,
+		WSClients:       wsHub.Clients,
+		TraktConfigured: traktClient != nil,
+	})
 
 	// HTTP router
 	startTime := time.Now()
@@ -571,6 +610,8 @@ func run() error {
 		WSHub:                    wsHub,
 		Bus:                      bus,
 		PulseSyncHandler:         pulseSyncHandler(cfgrrIntegration, indexerSvc, downloaderSvc),
+		TMDBMetrics:              tmdbMetrics,
+		Metrics:                  appMetrics,
 	})
 
 	// HTTP server

@@ -4,13 +4,17 @@
 package pulse
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/beacon-stack/pulse/pkg/sdk"
 
 	"github.com/beacon-stack/prism/internal/config"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/internal/version"
 )
 
@@ -19,6 +23,24 @@ import (
 type Integration struct {
 	Client *sdk.Client
 	logger *slog.Logger
+	syncs  *instrument.Calls // nil until Instrument
+}
+
+// Instrument exposes the connection to Pulse and how each sync from it
+// went. Call it once, before StartSyncLoop.
+func (i *Integration) Instrument(reg prometheus.Registerer) {
+	i.Client.Instrument(reg)
+	i.syncs = instrument.NewCalls(reg, instrument.Opts{
+		Total:  "prism_pulse_syncs_total",
+		Help:   "Times something was read from Pulse and applied here, by what (indexers, download_clients, quality_profiles, shared_settings) and outcome (ok, timeout, cancelled, failed).",
+		Labels: []string{"what"},
+	})
+}
+
+// counted records how a sync of what went and returns its error.
+func (i *Integration) counted(ctx context.Context, what string, err error) error {
+	i.syncs.Count(instrument.Outcome(ctx, err), what)
+	return err
 }
 
 // New creates and registers with Pulse. Returns nil (not an error)

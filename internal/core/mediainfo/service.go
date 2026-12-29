@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
+	"github.com/beacon-stack/prism/internal/instrument"
 )
 
 // Service provides mediainfo scanning backed by the database.
@@ -15,6 +18,17 @@ type Service struct {
 	scanner *Scanner
 	q       dbgen.Querier
 	logger  *slog.Logger
+	scans   *instrument.Calls // nil until Instrument
+}
+
+// Instrument counts and times ffprobe scans. Call it once, before the
+// service is used.
+func (s *Service) Instrument(reg prometheus.Registerer) {
+	s.scans = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_mediainfo_scans_total",
+		Help:     "Movie files read with ffprobe, by outcome (ok, timeout, cancelled, failed).",
+		Duration: "prism_mediainfo_scan_duration_seconds",
+	})
 }
 
 // NewService creates a Service. scanner may be a disabled Scanner (Available()
@@ -40,7 +54,9 @@ func (s *Service) ScanFile(ctx context.Context, fileID, filePath string) error {
 		return nil
 	}
 
+	start := time.Now()
 	result, err := s.scanner.Scan(ctx, filePath)
+	s.scans.Done(start, instrument.Outcome(ctx, err))
 	if err != nil {
 		return fmt.Errorf("scanning %q: %w", filePath, err)
 	}

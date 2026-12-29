@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/beacon-stack/prism/internal/core/downloader"
 	"github.com/beacon-stack/prism/internal/core/indexer"
@@ -44,6 +46,30 @@ type Service struct {
 	dlSvc  *downloader.Service
 	idxSvc *indexer.Service
 	logger *slog.Logger
+
+	mu   sync.Mutex
+	last Last
+}
+
+// Last is what the most recent Check found. Checking pings every indexer
+// and download client, so anything that only wants to know how things
+// stand, such as a metrics scrape, reads this instead.
+type Last struct {
+	Report Report
+	At     time.Time // zero until a Check has finished
+	// Whether each one answered (for a library: its folder could be
+	// read), by ID.
+	Libraries       map[string]bool
+	DownloadClients map[string]bool
+	Indexers        map[string]bool
+}
+
+// Last returns the result of the most recent Check. Its maps must not be
+// changed.
+func (s *Service) Last() Last {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last
 }
 
 // NewService creates a new health Service.
@@ -58,11 +84,12 @@ func NewService(
 
 // Check runs all health checks and returns an aggregated report.
 func (s *Service) Check(ctx context.Context) Report {
-	var checks []CheckResult
-
-	checks = append(checks, s.checkLibraryPaths(ctx))
-	checks = append(checks, s.checkDownloadClients(ctx))
-	checks = append(checks, s.checkIndexers(ctx))
+	libraries, clients, indexers := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	checks := []CheckResult{
+		s.checkLibraryPaths(ctx, libraries),
+		s.checkDownloadClients(ctx, clients),
+		s.checkIndexers(ctx, indexers),
+	}
 
 	// Overall status is the worst individual status.
 	overall := StatusHealthy
@@ -76,12 +103,20 @@ func (s *Service) Check(ctx context.Context) Report {
 		}
 	}
 
-	return Report{Status: overall, Checks: checks}
+	report := Report{Status: overall, Checks: checks}
+	// A check whose caller left (a page closed) failed for that reason
+	// alone and says nothing about the system.
+	if ctx.Err() == nil {
+		s.mu.Lock()
+		s.last = Last{Report: report, At: time.Now(), Libraries: libraries, DownloadClients: clients, Indexers: indexers}
+		s.mu.Unlock()
+	}
+	return report
 }
 
 // checkLibraryPaths verifies that each library's root path is accessible and
-// contains at least one entry.
-func (s *Service) checkLibraryPaths(ctx context.Context) CheckResult {
+// contains at least one entry. up is filled with the answer per library ID.
+func (s *Service) checkLibraryPaths(ctx context.Context, up map[string]bool) CheckResult {
 	libs, err := s.libSvc.List(ctx)
 	if err != nil {
 		return CheckResult{
@@ -100,7 +135,9 @@ func (s *Service) checkLibraryPaths(ctx context.Context) CheckResult {
 
 	var issues []string
 	for _, lib := range libs {
-		if err := checkPathAccessible(lib.RootPath); err != nil {
+		err := checkPathAccessible(lib.RootPath)
+		up[lib.ID] = err == nil
+		if err != nil {
 			issues = append(issues, fmt.Sprintf("%s: %v", lib.Name, err))
 		}
 	}
@@ -119,8 +156,9 @@ func (s *Service) checkLibraryPaths(ctx context.Context) CheckResult {
 	}
 }
 
-// checkDownloadClients pings each enabled download client.
-func (s *Service) checkDownloadClients(ctx context.Context) CheckResult {
+// checkDownloadClients pings each enabled download client. up is filled
+// with the answer per client ID.
+func (s *Service) checkDownloadClients(ctx context.Context, up map[string]bool) CheckResult {
 	clients, err := s.dlSvc.List(ctx)
 	if err != nil {
 		return CheckResult{
@@ -137,7 +175,9 @@ func (s *Service) checkDownloadClients(ctx context.Context) CheckResult {
 			continue
 		}
 		enabled++
-		if err := s.dlSvc.Test(ctx, c.ID); err != nil {
+		err := s.dlSvc.Test(ctx, c.ID)
+		up[c.ID] = err == nil
+		if err != nil {
 			failed++
 			issues = append(issues, fmt.Sprintf("%s: %v", c.Name, err))
 		}
@@ -171,8 +211,9 @@ func (s *Service) checkDownloadClients(ctx context.Context) CheckResult {
 	}
 }
 
-// checkIndexers pings each enabled indexer.
-func (s *Service) checkIndexers(ctx context.Context) CheckResult {
+// checkIndexers pings each enabled indexer. up is filled with the answer
+// per indexer ID.
+func (s *Service) checkIndexers(ctx context.Context, up map[string]bool) CheckResult {
 	indexers, err := s.idxSvc.List(ctx)
 	if err != nil {
 		return CheckResult{
@@ -189,7 +230,9 @@ func (s *Service) checkIndexers(ctx context.Context) CheckResult {
 			continue
 		}
 		enabled++
-		if err := s.idxSvc.Test(ctx, idx.ID); err != nil {
+		err := s.idxSvc.Test(ctx, idx.ID)
+		up[idx.ID] = err == nil
+		if err != nil {
 			failed++
 			issues = append(issues, fmt.Sprintf("%s: %v", idx.Name, err))
 		}

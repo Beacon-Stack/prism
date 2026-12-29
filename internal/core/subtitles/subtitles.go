@@ -23,6 +23,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/beacon-stack/prism/internal/instrument"
 )
 
 // Capability is what a subtitle service declares in Pulse.
@@ -77,6 +81,8 @@ type Client struct {
 	cachedOK bool
 	cachedAt time.Time
 
+	calls *instrument.Calls // nil until Instrument
+
 	// wg counts calls in flight, so tests can wait for them.
 	wg sync.WaitGroup
 }
@@ -93,9 +99,23 @@ func New(service string, find Finder, httpClient *http.Client, logger *slog.Logg
 	return &Client{service: service, find: find, http: httpClient, logger: logger}
 }
 
+// Instrument counts and times calls to Morse. Call it once, before the
+// Client is used. In a stack without Morse nothing is counted.
+func (c *Client) Instrument(reg prometheus.Registerer) {
+	if c == nil {
+		return
+	}
+	c.calls = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_subtitle_calls_total",
+		Help:     "Calls to Morse, by what they say about a file (imported, moved, removed) and outcome (ok, timeout, failed).",
+		Duration: "prism_subtitle_call_duration_seconds",
+		Labels:   []string{"call"},
+	})
+}
+
 // Imported asks Morse to keep a newly imported file subtitled.
 func (c *Client) Imported(v Video) {
-	c.background("request subtitles", v.Path, func(ctx context.Context, ep Endpoint) error {
+	c.background("imported", "request subtitles", v.Path, func(ctx context.Context, ep Endpoint) error {
 		return c.send(ctx, ep, http.MethodPost, "/api/v1/requests", c.requestBody(v), nil)
 	})
 }
@@ -103,7 +123,7 @@ func (c *Client) Imported(v Video) {
 // Moved tells Morse a file was renamed, so its subtitles are renamed
 // with it. Call it once the file is at newPath.
 func (c *Client) Moved(oldPath, newPath string) {
-	c.background("report rename", newPath, func(ctx context.Context, ep Endpoint) error {
+	c.background("moved", "report rename", newPath, func(ctx context.Context, ep Endpoint) error {
 		err := c.send(ctx, ep, http.MethodPost, "/api/v1/media/moved",
 			map[string]string{"old_path": oldPath, "new_path": newPath}, nil)
 		if isStatus(err, http.StatusNotFound) {
@@ -116,7 +136,7 @@ func (c *Client) Moved(oldPath, newPath string) {
 // Removed tells Morse a file is gone. deleteSubtitles also removes the
 // subtitle files Morse downloaded for it; ones it did not write stay.
 func (c *Client) Removed(fileID string, deleteSubtitles bool) {
-	c.background("report removal", fileID, func(ctx context.Context, ep Endpoint) error {
+	c.background("removed", "report removal", fileID, func(ctx context.Context, ep Endpoint) error {
 		var tracked []struct {
 			ID string `json:"id"`
 		}
@@ -172,8 +192,9 @@ func (c *Client) requestBody(v Video) map[string]any {
 	return body
 }
 
-// background runs one call to Morse off the caller's goroutine.
-func (c *Client) background(what, subject string, call func(ctx context.Context, ep Endpoint) error) {
+// background runs one call to Morse off the caller's goroutine. kind is
+// its label in the metrics, what and subject its words in the log.
+func (c *Client) background(kind, what, subject string, call func(ctx context.Context, ep Endpoint) error) {
 	if c == nil {
 		return
 	}
@@ -182,15 +203,19 @@ func (c *Client) background(what, subject string, call func(ctx context.Context,
 		defer c.wg.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()
+		start := time.Now()
 		ep, ok, err := c.endpoint(ctx)
 		if err != nil {
+			c.calls.Done(start, instrument.Outcome(ctx, err), kind)
 			c.logger.Warn("subtitles: could not look Morse up in Pulse", "doing", what, "for", subject, "error", err)
 			return
 		}
 		if !ok {
 			return // no subtitle service in this stack
 		}
-		if err := call(ctx, ep); err != nil {
+		err = call(ctx, ep)
+		c.calls.Done(start, instrument.Outcome(ctx, err), kind)
+		if err != nil {
 			c.logger.Warn("subtitles: Morse call failed", "doing", what, "for", subject, "error", err)
 			return
 		}

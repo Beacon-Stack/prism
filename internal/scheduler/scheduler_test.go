@@ -18,10 +18,11 @@ func TestRunNow_JobOutlivesTheCaller(t *testing.T) {
 	s.Add(Job{
 		Name:     "slow",
 		Interval: time.Hour,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			close(started)
 			<-release
 			result <- ctx.Err()
+			return nil
 		},
 	})
 

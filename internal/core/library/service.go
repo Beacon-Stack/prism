@@ -255,7 +255,7 @@ func (s *Service) Stats(ctx context.Context, id string) (Stats, error) {
 
 	// Determine available disk space via syscall. If the path is unavailable
 	// (e.g. not yet mounted) we report -1 and mark health as degraded.
-	freeBytes := diskFree(lib.RootPath)
+	freeBytes := DiskFree(lib.RootPath)
 
 	healthOK := true
 	healthMsg := "ok"
@@ -446,9 +446,9 @@ func (s *Service) DeleteCandidate(ctx context.Context, libraryID, filePath strin
 	})
 }
 
-// diskFree returns the number of free bytes at the given path using
+// DiskFree returns the number of free bytes at the given path using
 // syscall.Statfs. Returns -1 if the call fails.
-func diskFree(path string) int64 {
+func DiskFree(path string) int64 {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(path, &stat); err != nil {
 		return -1

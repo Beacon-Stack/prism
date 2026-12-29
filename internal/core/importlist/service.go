@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/beacon-stack/prism/internal/core/autosearch"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/internal/metadata/tmdb"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/trakt"
@@ -90,6 +92,27 @@ type Service struct {
 	traktClient *trakt.Client
 	logger      *slog.Logger
 	syncMu      sync.Mutex
+
+	// Set by Instrument; nil leaves syncs uncounted.
+	fetches *instrument.Calls
+	movies  *instrument.Calls
+}
+
+// Instrument counts import list syncs. Lists are labelled by id;
+// prism_import_list_info (internal/appmetrics) gives each id its name.
+// Call it once, before the first sync.
+func (s *Service) Instrument(reg prometheus.Registerer) {
+	s.fetches = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_import_list_syncs_total",
+		Help:     "Times an import list was read, by outcome (ok, timeout, cancelled, failed).",
+		Duration: "prism_import_list_sync_duration_seconds",
+		Labels:   []string{"import_list_id"},
+	})
+	s.movies = instrument.NewCalls(reg, instrument.Opts{
+		Total:  "prism_import_list_movies_total",
+		Help:   "Movies found on an import list, by outcome (added, skipped: already in the library or excluded, failed). Counted again at every sync.",
+		Labels: []string{"import_list_id"},
+	})
 }
 
 // NewService creates a new import list Service.
@@ -386,7 +409,9 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 		}
 		s.injectClients(pl)
 
+		start := time.Now()
 		items, fetchErr := pl.Fetch(ctx)
+		s.fetches.Done(start, instrument.Outcome(ctx, fetchErr), cfg.ID)
 		if fetchErr != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("list %q fetch: %v", cfg.Name, fetchErr))
 			continue
@@ -404,10 +429,12 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 			}
 			tmdbID := int64(item.TMDbID)
 			if existingSet[tmdbID] {
+				s.movies.Count("skipped", cfg.ID)
 				result.MoviesSkipped++
 				continue
 			}
 			if excludedSet[tmdbID] {
+				s.movies.Count("skipped", cfg.ID)
 				result.MoviesSkipped++
 				continue
 			}
@@ -422,13 +449,16 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 			if addErr != nil {
 				if errors.Is(addErr, movie.ErrAlreadyExists) {
 					existingSet[tmdbID] = true
+					s.movies.Count("skipped", cfg.ID)
 					result.MoviesSkipped++
 					continue
 				}
+				s.movies.Count("failed", cfg.ID)
 				result.Errors = append(result.Errors, fmt.Sprintf("add %q (tmdb:%d): %v", item.Title, item.TMDbID, addErr))
 				continue
 			}
 
+			s.movies.Count("added", cfg.ID)
 			result.MoviesAdded++
 			existingSet[tmdbID] = true
 

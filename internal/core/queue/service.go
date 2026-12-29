@@ -9,8 +9,11 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/pkg/plugin"
 )
 
@@ -47,6 +50,19 @@ type Service struct {
 	health     healthBook
 	now        func() time.Time
 	seeds      SeedRecorder
+	checks     *instrument.Calls // nil until Instrument
+}
+
+// Instrument counts the status checks the queue poll makes, one per
+// download. It runs every minute or so, which makes this the quickest
+// sign of a download client that stopped answering while something is
+// downloading. Call it once, before the first poll.
+func (s *Service) Instrument(reg prometheus.Registerer) {
+	s.checks = instrument.NewCalls(reg, instrument.Opts{
+		Total:  "prism_download_client_status_checks_total",
+		Help:   "Times a download client was asked how a download is doing, by outcome (ok, gone: it no longer has the download, timeout, cancelled, failed).",
+		Labels: []string{"download_client_id"},
+	})
 }
 
 // SeedRecorder is told the seed count trackers report for a download,
@@ -201,6 +217,11 @@ func (s *Service) pollClient(ctx context.Context, clientID string, grabs []dbgen
 		}
 
 		item, err := client.Status(ctx, *g.ClientItemID)
+		if errors.Is(err, plugin.ErrItemNotFound) {
+			s.checks.Count("gone", clientID)
+		} else {
+			s.checks.Count(instrument.Outcome(ctx, err), clientID)
+		}
 		if err != nil {
 			// If the client says the item is definitively gone (not a
 			// transient network error), mark the grab as removed so the

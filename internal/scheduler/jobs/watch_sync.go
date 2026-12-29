@@ -15,7 +15,7 @@ func WatchSync(svc *watchsync.Service, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name:     "watch_sync",
 		Interval: 6 * time.Hour,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			logger.Info("task started", "task", "watch_sync")
 			start := time.Now()
 
@@ -25,13 +25,14 @@ func WatchSync(svc *watchsync.Service, logger *slog.Logger) scheduler.Job {
 					"error", err,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
-				return
+				return err
 			}
 
 			logger.Info("task finished",
 				"task", "watch_sync",
 				"duration_ms", time.Since(start).Milliseconds(),
 			)
+			return nil
 		},
 	}
 }

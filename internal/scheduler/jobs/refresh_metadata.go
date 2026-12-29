@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -18,7 +19,7 @@ func RefreshMetadata(movieSvc *movie.Service, q dbgen.Querier, logger *slog.Logg
 	return scheduler.Job{
 		Name:     "refresh_metadata",
 		Interval: 24 * time.Hour,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			logger.Info("task started", "task", "refresh_metadata")
 			start := time.Now()
 
@@ -29,7 +30,7 @@ func RefreshMetadata(movieSvc *movie.Service, q dbgen.Querier, logger *slog.Logg
 					"error", err,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
-				return
+				return err
 			}
 
 			var refreshed, failed int
@@ -40,7 +41,7 @@ func RefreshMetadata(movieSvc *movie.Service, q dbgen.Querier, logger *slog.Logg
 							"task", "refresh_metadata",
 							"duration_ms", time.Since(start).Milliseconds(),
 						)
-						return
+						return nil
 					}
 					if errors.Is(err, movie.ErrNotFound) {
 						continue // deleted mid-run
@@ -62,6 +63,11 @@ func RefreshMetadata(movieSvc *movie.Service, q dbgen.Querier, logger *slog.Logg
 				"failed", failed,
 				"duration_ms", time.Since(start).Milliseconds(),
 			)
+			// One movie TMDB no longer has is not a failed run.
+			if failed > 0 && refreshed == 0 {
+				return fmt.Errorf("all %d metadata refreshes failed", failed)
+			}
+			return nil
 		},
 	}
 }

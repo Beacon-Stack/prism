@@ -131,6 +131,14 @@ func (s *Service) Refresh(ctx context.Context) error {
 	return nil
 }
 
+// Known is how many movies the media servers hold, as of the last Refresh
+// that worked.
+func (s *Service) Known() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.tmdbIDs) + len(s.titles)
+}
+
 // InMediaServer reports whether a media server holds the movie. It is
 // matched by TMDB ID; an item the server has no ID for is matched by
 // exact title and year.

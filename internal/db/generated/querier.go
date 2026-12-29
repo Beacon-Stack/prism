@@ -24,6 +24,10 @@ type Querier interface {
 	CountBlocklist(ctx context.Context) (int64, error)
 	CountDownloadClientsForTag(ctx context.Context, tagID string) (int64, error)
 	CountEditionMismatches(ctx context.Context) (int64, error)
+	// Only indexers that are still set up: history keeps the ids of ones
+	// removed long ago.
+	CountGrabsByIndexer(ctx context.Context) ([]CountGrabsByIndexerRow, error)
+	CountGrabsByStatus(ctx context.Context) ([]CountGrabsByStatusRow, error)
 	// Notification tag operations.
 	// Import list tag operations.
 	CountImportListsForTag(ctx context.Context, tagID string) (int64, error)
@@ -31,11 +35,14 @@ type Querier interface {
 	CountMonitoredMoviesWithoutFile(ctx context.Context) (int64, error)
 	CountMovies(ctx context.Context) (int64, error)
 	CountMoviesByLibrary(ctx context.Context, libraryID string) (int64, error)
+	// Counts read when /metrics is scraped (internal/appmetrics).
+	CountMoviesByState(ctx context.Context) ([]CountMoviesByStateRow, error)
 	// Tag counts per entity type (for usage display).
 	CountMoviesForTag(ctx context.Context, tagID string) (int64, error)
 	CountMoviesInLibrary(ctx context.Context, libraryID string) (int64, error)
 	CountNotificationsForTag(ctx context.Context, tagID string) (int64, error)
 	CountPendingRemovalRequests(ctx context.Context) (int64, error)
+	CountRemovalRequestsByStatus(ctx context.Context) ([]CountRemovalRequestsByStatusRow, error)
 	CreateBlocklistEntry(ctx context.Context, arg CreateBlocklistEntryParams) (Blocklist, error)
 	CreateCollection(ctx context.Context, arg CreateCollectionParams) (Collection, error)
 	CreateCustomFormat(ctx context.Context, arg CreateCustomFormatParams) (CustomFormat, error)
@@ -103,6 +110,7 @@ type Querier interface {
 	GetMovieByTMDBID(ctx context.Context, tmdbID int64) (Movie, error)
 	GetMovieFile(ctx context.Context, id string) (MovieFile, error)
 	GetMovieFileByPath(ctx context.Context, path string) (MovieFile, error)
+	GetMovieTotals(ctx context.Context) (GetMovieTotalsRow, error)
 	GetMovieYearDistribution(ctx context.Context) ([]GetMovieYearDistributionRow, error)
 	GetMoviesAddedByMonth(ctx context.Context) ([]GetMoviesAddedByMonthRow, error)
 	GetPendingRemovalRequestByPath(ctx context.Context, path string) (RemovalRequest, error)
@@ -111,6 +119,7 @@ type Querier interface {
 	GetRemovedFile(ctx context.Context, id string) (RemovedFile, error)
 	GetRemovedFileByRequest(ctx context.Context, removalRequestID string) (RemovedFile, error)
 	GetSetting(ctx context.Context, key string) (string, error)
+	GetSetupTotals(ctx context.Context) (GetSetupTotalsRow, error)
 	GetStorageTotals(ctx context.Context) (GetStorageTotalsRow, error)
 	GetSyncState(ctx context.Context, mediaServerID string) (string, error)
 	GetTag(ctx context.Context, id string) (Tag, error)
@@ -156,6 +165,7 @@ type Querier interface {
 	ListIndexerTagIDs(ctx context.Context, indexerID string) ([]string, error)
 	ListLibraries(ctx context.Context) ([]Library, error)
 	ListLibraryFileCandidates(ctx context.Context, libraryID string) ([]LibraryFileCandidate, error)
+	ListLibraryTotals(ctx context.Context) ([]ListLibraryTotalsRow, error)
 	// Movies with a file that nobody has watched, longest in the library first.
 	ListLongestUnwatchedMovies(ctx context.Context, limit int64) ([]ListLongestUnwatchedMoviesRow, error)
 	ListManagedQualityProfiles(ctx context.Context) ([]QualityProfile, error)
@@ -164,6 +174,8 @@ type Querier interface {
 	ListMonitoredMoviesWithFiles(ctx context.Context) ([]ListMonitoredMoviesWithFilesRow, error)
 	ListMonitoredMoviesWithoutFile(ctx context.Context, arg ListMonitoredMoviesWithoutFileParams) ([]Movie, error)
 	ListMostWatchedMovies(ctx context.Context, limit int64) ([]ListMostWatchedMoviesRow, error)
+	// What internal/availability needs to say where each movie stands.
+	ListMovieFacts(ctx context.Context) ([]ListMovieFactsRow, error)
 	ListMovieFileQualitiesWithIDs(ctx context.Context) ([]ListMovieFileQualitiesWithIDsRow, error)
 	// One row per file with what the storage breakdown groups by.
 	ListMovieFileStorage(ctx context.Context) ([]ListMovieFileStorageRow, error)
@@ -195,6 +207,7 @@ type Querier interface {
 	ListTags(ctx context.Context) ([]Tag, error)
 	ListUnmatchedLibraryFileCandidates(ctx context.Context, libraryID string) ([]LibraryFileCandidate, error)
 	ListUnscannedMovieFiles(ctx context.Context) ([]ListUnscannedMovieFilesRow, error)
+	ListWatchSyncStates(ctx context.Context) ([]WatchSyncState, error)
 	MarkGrabRemoved(ctx context.Context, id string) error
 	// A grabbed release whose seed count could not be checked beforehand.
 	// SetObservedSeeds fills in the other half once it is downloading.

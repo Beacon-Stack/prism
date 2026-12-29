@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/beacon-stack/prism/internal/core/blocklist"
 	"github.com/beacon-stack/prism/internal/core/conflict"
 	"github.com/beacon-stack/prism/internal/core/customformat"
@@ -29,6 +31,7 @@ import (
 	"github.com/beacon-stack/prism/internal/core/titlematch"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
+	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/pkg/plugin"
 )
 
@@ -94,6 +97,20 @@ type Service struct {
 	// seedSvc, when set, replaces advertised seed counts with what
 	// trackers report before a release is picked.
 	seedSvc *seedcheck.Service
+
+	searches *instrument.Calls // nil until Instrument
+}
+
+// Instrument counts and times automatic searches. Call it once, before
+// the service is used.
+func (s *Service) Instrument(reg prometheus.Registerer) {
+	s.searches = instrument.NewCalls(reg, instrument.Opts{
+		Total:    "prism_auto_searches_total",
+		Help:     "Automatic searches for a movie, by outcome (grabbed, no_match, skipped, timeout, cancelled, failed).",
+		Duration: "prism_auto_search_duration_seconds",
+		Buckets:  []float64{0.5, 1, 2.5, 5, 10, 20, 30, 60, 120},
+		Outcomes: []string{StatusGrabbed, StatusNoMatch, StatusSkipped, instrument.Failed},
+	})
 }
 
 // SetSeedChecker makes auto-search check seed counts with trackers
@@ -177,6 +194,17 @@ func (s *Service) ReplaceGrab(ctx context.Context, old dbgen.GrabHistory) (*Resu
 
 // searchMovie is SearchMovie, or ReplaceGrab when replacing is set.
 func (s *Service) searchMovie(ctx context.Context, movieID string, replacing *dbgen.GrabHistory) (*Result, error) {
+	start := time.Now()
+	res, err := s.searchAndGrab(ctx, movieID, replacing)
+	outcome := instrument.Outcome(ctx, err)
+	if err == nil {
+		outcome = res.Status
+	}
+	s.searches.Done(start, outcome)
+	return res, err
+}
+
+func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *dbgen.GrabHistory) (*Result, error) {
 	// 1. Fetch the movie.
 	mov, err := s.movieSvc.Get(ctx, movieID)
 	if err != nil {

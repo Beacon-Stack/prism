@@ -15,10 +15,12 @@ func RecycleBinCleanup(svc *recyclebin.Service, logger *slog.Logger) scheduler.J
 	return scheduler.Job{
 		Name:     "recycle_bin_cleanup",
 		Interval: 24 * time.Hour,
-		Fn: func(ctx context.Context) {
-			if _, err := svc.Cleanup(ctx); err != nil {
+		Fn: func(ctx context.Context) error {
+			_, err := svc.Cleanup(ctx)
+			if err != nil {
 				logger.Warn("recycle bin cleanup failed", "task", "recycle_bin_cleanup", "error", err)
 			}
+			return err
 		},
 	}
 }

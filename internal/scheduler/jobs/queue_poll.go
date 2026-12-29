@@ -19,7 +19,7 @@ func QueuePoll(svc *queue.Service, interval time.Duration, logger *slog.Logger) 
 	return scheduler.Job{
 		Name:     "queue_poll",
 		Interval: interval,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			// Runs every few seconds: a run that goes well is not worth a
 			// line at INFO. A failure is still a warning.
 			logger.Debug("task started", "task", "queue_poll")
@@ -30,12 +30,13 @@ func QueuePoll(svc *queue.Service, interval time.Duration, logger *slog.Logger) 
 					"error", err,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
-				return
+				return err
 			}
 			logger.Debug("task finished",
 				"task", "queue_poll",
 				"duration_ms", time.Since(start).Milliseconds(),
 			)
+			return nil
 		},
 	}
 }

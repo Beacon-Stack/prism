@@ -296,7 +296,9 @@ func (s *Service) searchSlotted(ctx context.Context, cfg Config, query plugin.Se
 	}
 	sctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	start := time.Now()
 	releases, err := idx.Search(sctx, query)
+	s.metrics.done(ctx, start, cfg.ID, "search", len(releases), err)
 	// A search the caller ended (window closed) says nothing about the
 	// indexer; anything else does.
 	if ctx.Err() == nil {

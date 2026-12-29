@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -17,7 +18,7 @@ func LibraryScan(svc *library.Service, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name:     "library_scan",
 		Interval: 24 * time.Hour,
-		Fn: func(ctx context.Context) {
+		Fn: func(ctx context.Context) error {
 			logger.Info("task started", "task", "library_scan")
 			start := time.Now()
 
@@ -28,7 +29,7 @@ func LibraryScan(svc *library.Service, logger *slog.Logger) scheduler.Job {
 					"error", err,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
-				return
+				return err
 			}
 
 			var scanErrs int
@@ -60,13 +61,14 @@ func LibraryScan(svc *library.Service, logger *slog.Logger) scheduler.Job {
 					"errors", scanErrs,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
-			} else {
-				logger.Info("task finished",
-					"task", "library_scan",
-					"libraries_scanned", len(libs),
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				return fmt.Errorf("%d of %d library scans failed", scanErrs, len(libs))
 			}
+			logger.Info("task finished",
+				"task", "library_scan",
+				"libraries_scanned", len(libs),
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+			return nil
 		},
 	}
 }

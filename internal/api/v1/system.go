@@ -62,7 +62,7 @@ type updateConfigOutput struct {
 
 // RegisterSystemRoutes registers the /api/v1/system/* endpoints.
 // movieSvc may be nil in test environments.
-func RegisterSystemRoutes(api huma.API, startTime time.Time, dbType, dbPath, configFile string, tmdbKeyIsDefault bool, apiKey string, movieSvc *movie.Service, logger *slog.Logger) {
+func RegisterSystemRoutes(api huma.API, startTime time.Time, dbType, dbPath, configFile string, tmdbKeyIsDefault bool, apiKey string, movieSvc *movie.Service, tmdbMetrics *tmdb.Metrics, logger *slog.Logger) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-system-status",
 		Method:      "GET",
@@ -162,7 +162,9 @@ func RegisterSystemRoutes(api huma.API, startTime time.Time, dbType, dbPath, con
 			}
 			// Wire up the new TMDB client immediately — no restart needed.
 			if movieSvc != nil {
-				movieSvc.SetMetadataProvider(tmdb.New(input.Body.TMDBAPIKey, logger))
+				client := tmdb.New(input.Body.TMDBAPIKey, logger)
+				client.CountIn(tmdbMetrics)
+				movieSvc.SetMetadataProvider(client)
 			}
 		}
 
