@@ -12,6 +12,7 @@ import (
 
 	"log/slog"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/beacon-stack/prism/internal/core/library"
@@ -187,7 +188,7 @@ func validateRootPath(path string) error {
 
 // RegisterLibraryRoutes registers all /api/v1/libraries endpoints.
 // movieSvc may be nil; the disk-import endpoints are skipped when it is.
-func RegisterLibraryRoutes(api huma.API, svc *library.Service, movieSvc *movie.Service) {
+func RegisterLibraryRoutes(api huma.API, svc *library.Service, movieSvc *movie.Service, logger *slog.Logger) {
 	// GET /api/v1/libraries
 	huma.Register(api, huma.Operation{
 		OperationID: "list-libraries",
@@ -294,11 +295,7 @@ func RegisterLibraryRoutes(api huma.API, svc *library.Service, movieSvc *movie.S
 		Tags:          []string{"Libraries"},
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, input *libraryScanInput) (*libraryScanOutput, error) {
-		go func() {
-			if _, err := svc.Scan(context.Background(), input.ID); err != nil {
-				slog.Warn("library scan failed", "library_id", input.ID, "error", err)
-			}
-		}()
+		go svc.Scan(beaconlog.Detach(ctx), input.ID) //nolint:errcheck // Scan logs how it went
 		return &libraryScanOutput{}, nil
 	})
 
@@ -467,7 +464,7 @@ func RegisterLibraryRoutes(api huma.API, svc *library.Service, movieSvc *movie.S
 				QualityProfileID: qpID,
 			})
 			if addErr != nil {
-				slog.Error("import-file: AddUnmatched failed", "path", input.Body.FilePath, "err", addErr)
+				logger.ErrorContext(ctx, "import-file: AddUnmatched failed", "path", input.Body.FilePath, "error", addErr)
 				return nil, huma.NewError(http.StatusInternalServerError, "failed to add unmatched movie", addErr)
 			}
 		} else {
@@ -479,7 +476,7 @@ func RegisterLibraryRoutes(api huma.API, svc *library.Service, movieSvc *movie.S
 				Monitored:        true,
 			})
 			if addErr != nil && !errors.Is(addErr, movie.ErrAlreadyExists) {
-				slog.Error("import-file: Add failed", "path", input.Body.FilePath, "tmdb_id", input.Body.TmdbID, "err", addErr)
+				logger.ErrorContext(ctx, "import-file: Add failed", "path", input.Body.FilePath, "tmdb_id", input.Body.TmdbID, "error", addErr)
 				return nil, huma.NewError(http.StatusInternalServerError, "failed to add movie", addErr)
 			}
 			if errors.Is(addErr, movie.ErrAlreadyExists) {
@@ -492,7 +489,7 @@ func RegisterLibraryRoutes(api huma.API, svc *library.Service, movieSvc *movie.S
 
 		quality := library.ParseQualityFromPath(input.Body.FilePath)
 		if err := movieSvc.AttachFile(ctx, m.ID, input.Body.FilePath, sizeBytes, quality); err != nil {
-			slog.Error("import-file: AttachFile failed", "path", input.Body.FilePath, "movie_id", m.ID, "err", err)
+			logger.ErrorContext(ctx, "import-file: AttachFile failed", "path", input.Body.FilePath, "movie_id", m.ID, "error", err)
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to attach file to movie", err)
 		}
 

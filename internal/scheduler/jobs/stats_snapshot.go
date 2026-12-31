@@ -16,26 +16,18 @@ func StatsSnapshot(svc *stats.Service, logger *slog.Logger) scheduler.Job {
 		Name:     "stats_snapshot",
 		Interval: 24 * time.Hour,
 		Fn: func(ctx context.Context) error {
-			logger.Info("task started", "task", "stats_snapshot")
 			start := time.Now()
 
 			if err := svc.TakeSnapshot(ctx); err != nil {
-				logger.Warn("task failed",
-					"task", "stats_snapshot",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				failed(ctx, logger, start, err)
 				return err
 			}
 
 			if err := svc.PruneSnapshots(ctx, 90*24*time.Hour); err != nil {
-				logger.Warn("snapshot prune failed", "task", "stats_snapshot", "error", err)
+				logger.ErrorContext(ctx, "snapshot prune failed", "error", err)
 			}
 
-			logger.Info("task finished",
-				"task", "stats_snapshot",
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
+			finished(ctx, logger, start, 0)
 			return nil
 		},
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/beacon-stack/prism/internal/availability"
@@ -682,7 +683,7 @@ func RegisterMovieFileRoutes(api huma.API, svc *movie.Service, mmSvc *mediamanag
 			return nil, huma.NewError(http.StatusInternalServerError, "failed to get file", err)
 		}
 		go func() {
-			if scanErr := mediaSvc.ScanFile(context.Background(), f.ID, f.Path); scanErr != nil {
+			if scanErr := mediaSvc.ScanFile(beaconlog.Detach(ctx), f.ID, f.Path); scanErr != nil {
 				// Non-fatal; caller can retry.
 				_ = scanErr
 			}

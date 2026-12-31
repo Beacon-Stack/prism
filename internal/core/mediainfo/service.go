@@ -90,11 +90,12 @@ func (s *Service) ScanAll(ctx context.Context) (int, error) {
 	var count int
 	for _, row := range rows {
 		if err := s.ScanFile(ctx, row.ID, row.Path); err != nil {
-			s.logger.Debug("mediainfo scan failed", "file_id", row.ID, "path", row.Path, "error", err)
+			s.logger.DebugContext(ctx, "ffprobe could not read a file", "file_id", row.ID, "path", row.Path, "error", err)
 			continue
 		}
 		count++
 	}
 
+	s.logger.InfoContext(ctx, "media files read with ffprobe", "files", count, "failed", len(rows)-count)
 	return count, nil
 }

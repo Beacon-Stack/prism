@@ -128,7 +128,7 @@ type NewRequest struct {
 type Bin interface {
 	Folder(ctx context.Context) (string, error)
 	Recycle(ctx context.Context, path, libraryRoot string) (string, error)
-	Restore(binPath, dest string) error
+	Restore(ctx context.Context, binPath, dest string) error
 }
 
 // Files drops and remakes Prism's records of movie files.

@@ -16,23 +16,19 @@ func ImportListSync(svc *importlist.Service, logger *slog.Logger) scheduler.Job 
 		Name:     "import_list_sync",
 		Interval: 6 * time.Hour,
 		Fn: func(ctx context.Context) error {
-			logger.Info("task started", "task", "import_list_sync")
 			start := time.Now()
 
 			result := svc.Sync(ctx)
 
-			logger.Info("task finished",
-				"task", "import_list_sync",
+			finished(ctx, logger, start, result.MoviesAdded+len(result.Errors),
 				"lists_processed", result.ListsProcessed,
 				"movies_added", result.MoviesAdded,
 				"movies_skipped", result.MoviesSkipped,
 				"errors", len(result.Errors),
-				"duration_ms", time.Since(start).Milliseconds(),
 			)
 
 			for _, e := range result.Errors {
-				logger.Warn("import list sync error",
-					"task", "import_list_sync",
+				logger.WarnContext(ctx, "import list sync error",
 					"error", e,
 				)
 			}

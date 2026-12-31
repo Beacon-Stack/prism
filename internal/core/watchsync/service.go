@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/mediaserver"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -43,6 +44,7 @@ type Service struct {
 	reg      *registry.Registry
 	logger   *slog.Logger
 	reads    *instrument.Calls // nil until Instrument
+	failures *applog.Failures  // by media server ID
 }
 
 // Instrument counts and times reads of media servers' watch history. Call
@@ -58,7 +60,7 @@ func (s *Service) Instrument(reg prometheus.Registerer) {
 
 // NewService creates a new watch sync service.
 func NewService(q dbgen.Querier, msSvc *mediaserver.Service, movieSvc *movie.Service, reg *registry.Registry, logger *slog.Logger) *Service {
-	return &Service{q: q, msSvc: msSvc, movieSvc: movieSvc, reg: reg, logger: logger}
+	return &Service{q: q, msSvc: msSvc, movieSvc: movieSvc, reg: reg, logger: logger, failures: applog.NewFailures(logger)}
 }
 
 // Sync polls all configured media servers for new watch events and stores them.
@@ -72,7 +74,7 @@ func (s *Service) Sync(ctx context.Context) error {
 	for _, cfg := range servers {
 		ms, err := s.reg.NewMediaServer(cfg.Kind, cfg.Settings)
 		if err != nil {
-			s.logger.Warn("failed to instantiate media server for watch sync", "id", cfg.ID, "kind", cfg.Kind, "error", err)
+			s.failures.Failed(ctx, cfg.ID, true, "media server settings cannot be used", "media_server", cfg.Name, "media_server_id", cfg.ID, "error", err)
 			continue
 		}
 
@@ -89,10 +91,12 @@ func (s *Service) Sync(ctx context.Context) error {
 		events, err := wp.WatchHistory(ctx, time.Time{})
 		s.reads.Done(start, instrument.Outcome(ctx, err), cfg.ID)
 		if err != nil {
-			s.logger.Warn("watch history fetch failed", "id", cfg.ID, "kind", cfg.Kind, "error", err)
+			s.failures.Failed(ctx, cfg.ID, applog.Refused(err), "watch history could not be read", "media_server", cfg.Name, "media_server_id", cfg.ID, "error", err)
 			syncErrors = append(syncErrors, err)
 			continue
 		}
+
+		s.failures.OK(ctx, cfg.ID, "watch history can be read again", "media_server", cfg.Name, "media_server_id", cfg.ID)
 
 		inserted := 0
 		for _, e := range events {
@@ -123,7 +127,8 @@ func (s *Service) Sync(ctx context.Context) error {
 			LastSyncAt:    now,
 		})
 
-		s.logger.Info("watch sync completed", "server", cfg.Kind, "events", len(events), "matched", inserted)
+		s.logger.InfoContext(ctx, "watch history synced", "media_server", cfg.Name, "plays", len(events), "matched", inserted,
+			"duration_ms", time.Since(start).Milliseconds())
 	}
 
 	if len(syncErrors) > 0 {

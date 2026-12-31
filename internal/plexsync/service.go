@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/mediaserver"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -65,11 +67,15 @@ type Service struct {
 	ms     *mediaserver.Service
 	movies *movie.Service
 	q      dbgen.Querier
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new plexsync Service.
 func NewService(ms *mediaserver.Service, movies *movie.Service, q dbgen.Querier) *Service {
-	return &Service{ms: ms, movies: movies, q: q}
+	return &Service{ms: ms, movies: movies, q: q, logger: applog.Discard()}
 }
 
 // Sections returns the movie library sections from a Plex media server.
@@ -153,6 +159,7 @@ func (s *Service) Preview(ctx context.Context, mediaServerID, sectionKey string)
 
 // Import adds selected Plex movies to Prism.
 func (s *Service) Import(ctx context.Context, opts SyncImportOptions) (*SyncImportResult, error) {
+	ctx = applog.Bulk(applog.Trigger(ctx, "plex_import"))
 	result := &SyncImportResult{Errors: []string{}}
 	for _, tmdbID := range opts.TmdbIDs {
 		req := movie.AddRequest{
@@ -172,6 +179,7 @@ func (s *Service) Import(ctx context.Context, opts SyncImportOptions) (*SyncImpo
 		}
 		result.Imported++
 	}
+	s.logger.InfoContext(ctx, "movies imported from Plex", "imported", result.Imported, "skipped", result.Skipped, "failed", result.Failed)
 	return result, nil
 }
 

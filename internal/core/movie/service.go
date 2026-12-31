@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	"github.com/beacon-stack/prism/internal/core/subtitles"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -236,6 +237,7 @@ func (s *Service) Add(ctx context.Context, req AddRequest) (Movie, error) {
 		m.PreferredEdition = req.PreferredEdition
 	}
 
+	s.logAdded(ctx, m)
 	s.bus.Publish(ctx, events.Event{
 		Type:    events.TypeMovieAdded,
 		MovieID: m.ID,
@@ -295,6 +297,7 @@ func (s *Service) addStub(ctx context.Context, req AddRequest) (Movie, error) {
 		slog.Int("tmdb_id", req.TMDBID),
 	)
 
+	s.logAdded(ctx, m)
 	s.bus.Publish(ctx, events.Event{
 		Type:    events.TypeMovieAdded,
 		MovieID: m.ID,
@@ -346,6 +349,7 @@ func (s *Service) AddUnmatched(ctx context.Context, req AddUnmatchedRequest) (Mo
 		return Movie{}, err
 	}
 
+	s.logAdded(ctx, m)
 	s.bus.Publish(ctx, events.Event{
 		Type:    events.TypeMovieAdded,
 		MovieID: m.ID,
@@ -512,7 +516,21 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Mov
 		m.PreferredEdition = *req.PreferredEdition
 	}
 
+	s.logger.InfoContext(ctx, "movie edited", append([]any{"movie_id", id, "title", m.Title}, applog.Diff(
+		"monitored", existing.Monitored, m.Monitored,
+		"quality_profile_id", existing.QualityProfileID, m.QualityProfileID,
+		"library_id", existing.LibraryID, m.LibraryID,
+		"minimum_availability", existing.MinimumAvailability, m.MinimumAvailability,
+		"renamed", existing.Title, m.Title,
+		"preferred_edition", dbutil.NullStringValue(existing.PreferredEdition), m.PreferredEdition,
+	)...)...)
 	return m, nil
+}
+
+// logAdded says a movie joined the library, and on what terms.
+func (s *Service) logAdded(ctx context.Context, m Movie) {
+	s.logger.Log(ctx, applog.ChangeLevel(ctx), "movie added", "movie_id", m.ID, "title", m.Title, "year", m.Year, "tmdb_id", m.TMDBID,
+		"monitored", m.Monitored, "library_id", m.LibraryID, "quality_profile_id", m.QualityProfileID)
 }
 
 // Delete removes a movie by ID. It does not delete files from disk.
@@ -541,6 +559,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		})
 	}
 
+	s.logger.InfoContext(ctx, "movie deleted", "movie_id", id, "title", existing.Title, "year", existing.Year)
 	s.bus.Publish(ctx, events.Event{
 		Type:    events.TypeMovieDeleted,
 		MovieID: id,

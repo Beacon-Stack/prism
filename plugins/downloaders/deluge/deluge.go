@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/safedialer"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -70,7 +71,7 @@ func New(cfg Config) *Client {
 	jar, _ := cookiejar.New(nil)
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: applog.Outbound("downloader", safedialer.LANTransport())},
 	}
 }
 

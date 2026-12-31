@@ -455,12 +455,3 @@ func TestPeelGzip(t *testing.T) {
 		})
 	}
 }
-
-func TestRedactAPIKey(t *testing.T) {
-	raw := "https://api.themoviedb.org/3/search/movie?api_key=my-secret-key&query=Inception"
-	got := redactAPIKey(raw, "my-secret-key")
-	want := "https://api.themoviedb.org/3/search/movie?api_key=***&query=Inception"
-	if got != want {
-		t.Errorf("redactAPIKey() = %q, want %q", got, want)
-	}
-}

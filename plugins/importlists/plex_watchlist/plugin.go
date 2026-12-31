@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/safedialer"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -79,7 +80,7 @@ func (p *Plugin) httpClient() *http.Client {
 	}
 	return &http.Client{
 		Timeout:   httpTimeout,
-		Transport: safedialer.Transport(), // cloud endpoint, not LAN
+		Transport: applog.Outbound("importlist", safedialer.Transport()), // cloud endpoint, not LAN
 	}
 }
 

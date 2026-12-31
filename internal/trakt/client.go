@@ -179,13 +179,19 @@ func (c *Client) get(ctx context.Context, path string, dst any) (err error) {
 	req.Header.Set("trakt-api-version", apiVersion)
 	req.Header.Set("trakt-api-key", c.clientID)
 
-	c.logger.InfoContext(ctx, "trakt request",
-		slog.String("method", http.MethodGet),
-		slog.String("path", path),
-	)
-
 	start, status := time.Now(), 0
-	defer func() { c.calls.Done(start, instrument.HTTPOutcome(ctx, status, err)) }()
+	defer func() {
+		c.calls.Done(start, instrument.HTTPOutcome(ctx, status, err))
+		attrs := []slog.Attr{
+			slog.String("path", path),
+			slog.Int("status", status),
+			slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+		}
+		if err != nil {
+			attrs = append(attrs, slog.Any("error", err))
+		}
+		c.logger.LogAttrs(ctx, slog.LevelDebug, "trakt request", attrs...)
+	}()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("executing request: %w", err)

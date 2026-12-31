@@ -6,8 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
+	"github.com/beacon-stack/prism/internal/applog"
+	"github.com/beacon-stack/prism/internal/core/autosearch"
 	"github.com/beacon-stack/prism/internal/core/downloader"
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/quality"
@@ -27,31 +34,60 @@ func RSSSync(
 	q dbgen.Querier,
 	logger *slog.Logger,
 ) scheduler.Job {
+	var (
+		mu   sync.Mutex
+		last string // what the previous run matched
+	)
+	failures := applog.NewFailures(logger)
 	return scheduler.Job{
 		Name:     "rss_sync",
 		Interval: 15 * time.Minute,
 		Fn: func(ctx context.Context) error {
-			logger.Info("task started", "task", "rss_sync")
+			ctx = beaconlog.With(ctx, "trigger", "rss")
 			start := time.Now()
 
-			grabbed, err := runRSSSync(ctx, idxSvc, dlSvc, qualSvc, q, logger)
+			tl := &rssTally{rejected: map[autosearch.SkipReason]int{}, failures: failures}
+			grabbed, err := runRSSSync(ctx, idxSvc, dlSvc, qualSvc, q, logger, tl)
 			if err != nil {
-				logger.Warn("task failed",
-					"task", "rss_sync",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				failed(ctx, logger, start, err)
 				return err
 			}
 
-			logger.Info("task finished",
-				"task", "rss_sync",
-				"grabbed", grabbed,
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
+			// A release stays in the feed for days and is turned down on
+			// every pass: that is news once.
+			did := grabbed + tl.passed
+			mu.Lock()
+			if matches := tl.matches(); matches != last {
+				last = matches
+				did += len(tl.matched)
+			}
+			mu.Unlock()
+
+			args := []any{"considered", tl.considered, "matched", len(tl.matched), "passed", tl.passed, "grabbed", grabbed}
+			if len(tl.rejected) > 0 {
+				args = append(args, "rejected", autosearch.ReasonCounts(tl.rejected))
+			}
+			finished(ctx, logger, start, did, args...)
 			return nil
 		},
 	}
+}
+
+// rssTally is what a run went through, for its line in the log.
+type rssTally struct {
+	considered int      // releases the indexers listed
+	matched    []string // titles of those for a movie Prism is looking for
+	passed     int
+	rejected   map[autosearch.SkipReason]int
+	// failures of handing a release over, by movie: with a download
+	// client down, the same ones fail on every run.
+	failures *applog.Failures
+}
+
+func (t *rssTally) matches() string {
+	titles := append([]string(nil), t.matched...)
+	sort.Strings(titles)
+	return strings.Join(titles, "\n")
 }
 
 func runRSSSync(
@@ -61,13 +97,13 @@ func runRSSSync(
 	qualSvc *quality.Service,
 	q dbgen.Querier,
 	logger *slog.Logger,
+	tl *rssTally,
 ) (int, error) {
 	// 1. Fetch recent releases from all enabled indexers.
-	releases, fetchErr := idxSvc.GetRecent(ctx)
-	if fetchErr != nil {
-		// Non-fatal: partial results from other indexers may still be useful.
-		logger.Warn("some indexers failed during RSS fetch", "error", fetchErr)
-	}
+	// An indexer that fails is logged by the indexer service; what the
+	// others returned is still used.
+	releases, _ := idxSvc.GetRecent(ctx)
+	tl.considered = len(releases)
 	if len(releases) == 0 {
 		return 0, nil
 	}
@@ -95,6 +131,7 @@ func runRSSSync(
 	// 4. Process each monitored movie.
 	var grabbed int
 	for _, m := range movies {
+		ctx := beaconlog.With(ctx, "movie_id", m.ID)
 		if activeMovies[m.ID] {
 			continue // already downloading something for this movie
 		}
@@ -110,8 +147,8 @@ func runRSSSync(
 		// Load the quality profile.
 		prof, err := qualSvc.Get(ctx, m.QualityProfileID)
 		if err != nil {
-			logger.Warn("skipping movie: could not load quality profile",
-				"movie_id", m.ID,
+			logger.WarnContext(ctx, "skipping movie: could not load quality profile",
+				"title", m.Title,
 				"profile_id", m.QualityProfileID,
 				"error", err,
 			)
@@ -126,7 +163,16 @@ func runRSSSync(
 		}
 
 		// Find the best matching, wanted release.
-		best, ok := bestMatchingRelease(releases, m.Title, int(m.Year), prof, currentQuality)
+		best, ok := bestMatchingRelease(releases, m.Title, int(m.Year), prof, currentQuality, func(r indexer.SearchResult, reason string) {
+			tl.matched = append(tl.matched, r.Title)
+			if reason == "" {
+				tl.passed++
+				return
+			}
+			tl.rejected[autosearch.SkipReason(reason)]++
+			logger.DebugContext(ctx, "release rejected", "title", m.Title, "release", r.Title, "indexer", r.Indexer, "reason", reason,
+				"quality", r.Quality.Name, "size", r.Size, "seeds", r.Seeds)
+		})
 		if !ok {
 			continue
 		}
@@ -135,19 +181,21 @@ func runRSSSync(
 		dcID, itemID, err := dlSvc.Add(ctx, best.Release, nil)
 		if err != nil {
 			if errors.Is(err, downloader.ErrNoCompatibleClient) {
-				logger.Warn("no download client configured for protocol",
-					"movie_id", m.ID,
+				tl.failures.Failed(ctx, m.ID, true, "no download client configured for protocol",
+					"title", m.Title,
+					"release", best.Title,
 					"protocol", best.Protocol,
 				)
 			} else {
-				logger.Warn("could not submit release to download client",
-					"movie_id", m.ID,
+				tl.failures.Failed(ctx, m.ID, applog.Refused(err), "could not submit release to download client",
+					"title", m.Title,
 					"release", best.Title,
 					"error", err,
 				)
 			}
 			continue
 		}
+		tl.failures.OK(ctx, m.ID, "download client takes releases again", "title", m.Title)
 
 		// Compute score breakdown for history storage.
 		_, breakdown := prof.ScoreWithBreakdown(best.Release.Quality)
@@ -155,8 +203,8 @@ func runRSSSync(
 
 		// Record the grab in history.
 		if _, err := idxSvc.Grab(ctx, m.ID, best.IndexerID, best.Release, dcID, itemID, string(breakdownJSON)); err != nil {
-			logger.Warn("could not record grab history",
-				"movie_id", m.ID,
+			logger.ErrorContext(ctx, "could not record grab history",
+				"title", m.Title,
 				"release", best.Title,
 				"error", err,
 			)
@@ -164,12 +212,6 @@ func runRSSSync(
 		}
 		idxSvc.NoteAdvertisedSeeds(ctx, best.IndexerID, best.GUID, best.ListedSeeds())
 
-		logger.Info("auto-grabbed release",
-			"movie_id", m.ID,
-			"movie_title", m.Title,
-			"release", best.Title,
-			"quality_score", best.QualityScore,
-		)
 		grabbed++
 		activeMovies[m.ID] = true // prevent a second grab if movie appears again
 	}
@@ -179,20 +221,25 @@ func runRSSSync(
 
 // bestMatchingRelease returns the first release from rs (ordered best→worst
 // quality) that matches the movie by title+year and is wanted by the profile.
+// considered is called for each release for this movie it looks at, with why
+// it was turned down, or "" for the one returned.
 func bestMatchingRelease(
 	rs []indexer.SearchResult,
 	title string,
 	year int,
 	prof quality.Profile,
 	currentQuality *plugin.Quality,
+	considered func(r indexer.SearchResult, reason string),
 ) (indexer.SearchResult, bool) {
 	for _, r := range rs {
 		if !titlematch.Matches(r.Title, title, year) {
 			continue
 		}
 		if prof.WantRelease(r.Quality, currentQuality) {
+			considered(r, "")
 			return r, true
 		}
+		considered(r, prof.RejectReason(r.Quality, currentQuality))
 	}
 	return indexer.SearchResult{}, false
 }

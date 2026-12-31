@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -45,11 +47,16 @@ type UpdateRequest = CreateRequest
 type Service struct {
 	q   dbgen.Querier
 	reg *registry.Registry
+
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new Service.
 func NewService(q dbgen.Querier, reg *registry.Registry) *Service {
-	return &Service{q: q, reg: reg}
+	return &Service{q: q, reg: reg, logger: applog.Discard()}
 }
 
 // Create persists a new media server configuration.
@@ -75,6 +82,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Config, error)
 	if err != nil {
 		return Config{}, fmt.Errorf("inserting media server config: %w", err)
 	}
+	s.logger.InfoContext(ctx, "media server created", "media_server", row.Name, "media_server_id", row.ID, "kind", row.Kind, "enabled", row.Enabled)
 	return rowToConfig(row), nil
 }
 
@@ -106,7 +114,8 @@ func (s *Service) List(ctx context.Context) ([]Config, error) {
 // Update replaces the mutable fields of a media server config.
 // Returns ErrNotFound if the config does not exist.
 func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Config, error) {
-	if _, err := s.q.GetMediaServerConfig(ctx, id); err != nil {
+	existing, err := s.q.GetMediaServerConfig(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Config{}, ErrNotFound
 		}
@@ -129,12 +138,15 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Con
 	if err != nil {
 		return Config{}, fmt.Errorf("updating media server %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "media server changed", "media_server", row.Name, "media_server_id", id, "kind", row.Kind,
+		"enabled", row.Enabled, "settings_changed", existing.Settings != row.Settings)
 	return rowToConfig(row), nil
 }
 
 // Delete removes a media server config. Returns ErrNotFound if absent.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	if _, err := s.q.GetMediaServerConfig(ctx, id); err != nil {
+	existing, err := s.q.GetMediaServerConfig(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -143,6 +155,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteMediaServerConfig(ctx, id); err != nil {
 		return fmt.Errorf("deleting media server %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "media server deleted", "media_server", existing.Name, "media_server_id", id)
 	return nil
 }
 
@@ -157,7 +170,9 @@ func (s *Service) Test(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("instantiating media server plugin: %w", err)
 	}
-	return ms.Test(ctx)
+	err = ms.Test(ctx)
+	applog.Tested(ctx, s.logger, "media server", id, err, "media_server", cfg.Name)
+	return err
 }
 
 // MovieListers returns every enabled media server that can list the

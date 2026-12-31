@@ -33,7 +33,7 @@ func (s *Service) ListMissing(ctx context.Context, page, perPage int) ([]Movie, 
 	for _, r := range rows {
 		m, err := rowToMovie(r)
 		if err != nil {
-			s.logger.Warn("skipping movie with bad data", "id", r.ID, "err", err)
+			s.logger.WarnContext(ctx, "skipping movie with bad data", "movie_id", r.ID, "error", err)
 			continue
 		}
 		movies = append(movies, m)
@@ -75,7 +75,7 @@ func (s *Service) ListCutoffUnmet(ctx context.Context) ([]Movie, error) {
 		if !e.best.AtLeast(e.cutoff) {
 			m, err := rowToMovieFromWithFilesRow(e.row)
 			if err != nil {
-				s.logger.Warn("skipping movie with bad data", "id", e.row.ID, "err", err)
+				s.logger.WarnContext(ctx, "skipping movie with bad data", "movie_id", e.row.ID, "error", err)
 				continue
 			}
 			result = append(result, m)

@@ -15,8 +15,10 @@ import (
 	"sync"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/blocklist"
 	"github.com/beacon-stack/prism/internal/core/conflict"
 	"github.com/beacon-stack/prism/internal/core/customformat"
@@ -133,15 +135,14 @@ func (s *Service) verifySeeds(ctx context.Context, movieID string, results []ind
 	asked, answered, err := s.seedSvc.VerifyResults(ctx, s.indexerSvc, results, maxSeedChecks, nil)
 	if err != nil {
 		if !errors.Is(err, seedcheck.ErrUnavailable) {
-			s.logger.Warn("auto-search: seed check failed, using the indexers' counts", "movie_id", movieID, "error", err)
+			s.logger.WarnContext(ctx, "auto-search: seed check failed, using the indexers' counts", "error", err)
 		}
 		return
 	}
 	if asked == 0 {
 		return
 	}
-	s.logger.Info("auto-search: checked seed counts with trackers",
-		"movie_id", movieID, "asked", asked, "answered", answered)
+	s.logger.DebugContext(ctx, "auto-search: checked seed counts with trackers", "asked", asked, "answered", answered)
 }
 
 // NewService creates a new auto-search Service.
@@ -195,16 +196,82 @@ func (s *Service) ReplaceGrab(ctx context.Context, old dbgen.GrabHistory) (*Resu
 // searchMovie is SearchMovie, or ReplaceGrab when replacing is set.
 func (s *Service) searchMovie(ctx context.Context, movieID string, replacing *dbgen.GrabHistory) (*Result, error) {
 	start := time.Now()
-	res, err := s.searchAndGrab(ctx, movieID, replacing)
+	ctx = beaconlog.With(applog.Trigger(ctx, "automatic"), "movie_id", movieID)
+	tl := &tally{rejected: map[SkipReason]int{}}
+	res, err := s.searchAndGrab(ctx, movieID, replacing, tl)
 	outcome := instrument.Outcome(ctx, err)
 	if err == nil {
 		outcome = res.Status
 	}
 	s.searches.Done(start, outcome)
+	s.logOutcome(ctx, tl, res, err, time.Since(start))
 	return res, err
 }
 
-func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *dbgen.GrabHistory) (*Result, error) {
+// tally is what a search went through, for its one line in the log.
+type tally struct {
+	title      string
+	considered int
+	passed     int
+	rejected   map[SkipReason]int
+}
+
+// reject counts a release that was turned down and says why at DEBUG.
+func (s *Service) reject(ctx context.Context, tl *tally, r indexer.SearchResult, reason SkipReason, args ...any) {
+	tl.rejected[reason]++
+	s.logger.DebugContext(ctx, "release rejected", append([]any{"release", r.Title, "indexer", r.Indexer, "reason", string(reason),
+		"quality", r.Quality.Name, "size", r.Size, "seeds", r.Seeds}, args...)...)
+}
+
+// logOutcome says what a search came to: what was grabbed, or why nothing
+// was.
+func (s *Service) logOutcome(ctx context.Context, tl *tally, res *Result, err error, took time.Duration) {
+	args := []any{"title", tl.title, "considered", tl.considered, "passed", tl.passed}
+	if len(tl.rejected) > 0 {
+		args = append(args, "rejected", ReasonCounts(tl.rejected))
+	}
+	// Releases are tried best first, and the rest are left once one is taken.
+	left := tl.considered - tl.passed + tl.rejected[ReasonDownloadClientReject]
+	for _, n := range tl.rejected {
+		left -= n
+	}
+	if res != nil && res.Grab != nil && left > 0 {
+		args = append(args, "ranked_lower", left)
+	}
+	args = append(args, "duration_ms", took.Milliseconds())
+	switch {
+	case errors.Is(err, movie.ErrNotFound), err != nil && ctx.Err() != nil:
+		s.logger.InfoContext(ctx, "search ended early", append(args, "error", err)...)
+	case err != nil:
+		s.logger.WarnContext(ctx, "search failed", append(args, "error", err)...)
+	case res.Grab != nil:
+		s.logger.InfoContext(ctx, "search finished: grabbed a release", append(args, "grab_id", res.Grab.ID, "release", res.Grab.ReleaseTitle)...)
+	default:
+		s.logger.InfoContext(ctx, "search finished: nothing grabbed", append(args, "reason", res.Reason)...)
+	}
+}
+
+// ReasonCounts writes how many releases were rejected for each reason,
+// the commonest first: "no_upgrade_needed: 12, blocklisted: 1".
+func ReasonCounts(rejected map[SkipReason]int) string {
+	reasons := make([]string, 0, len(rejected))
+	for r := range rejected {
+		reasons = append(reasons, string(r))
+	}
+	sort.Slice(reasons, func(i, j int) bool {
+		a, b := rejected[SkipReason(reasons[i])], rejected[SkipReason(reasons[j])]
+		if a != b {
+			return a > b
+		}
+		return reasons[i] < reasons[j]
+	})
+	for i, r := range reasons {
+		reasons[i] = fmt.Sprintf("%s: %d", r, rejected[SkipReason(r)])
+	}
+	return strings.Join(reasons, ", ")
+}
+
+func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *dbgen.GrabHistory, tl *tally) (*Result, error) {
 	// 1. Fetch the movie.
 	mov, err := s.movieSvc.Get(ctx, movieID)
 	if err != nil {
@@ -213,6 +280,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		}
 		return nil, fmt.Errorf("fetching movie: %w", err)
 	}
+	tl.title = mov.Title
 
 	// 1a. A held movie is fetched only when a person asks for it, and
 	// whoever does ends the hold first (see movie.Service.EndHold). Every
@@ -248,16 +316,13 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 	// Indexers sometimes return unrelated results (e.g. "The Firm 1993" for
 	// a query of "Big" 1988). The filter rejects anything that doesn't
 	// contain both the movie title and year as word-aligned tokens.
-	beforeMatch := len(results)
+	tl.considered = len(results)
 	results = filterByTitle(results, mov.Title, mov.Year)
-	if n := beforeMatch - len(results); n > 0 {
-		s.logger.Info("auto-search: filtered unrelated releases",
-			"movie_id", movieID,
-			"movie_title", mov.Title,
-			"movie_year", mov.Year,
-			"dropped", n,
-			"remaining", len(results),
-		)
+	if n := tl.considered - len(results); n > 0 {
+		// Counted, not listed: an indexer that ignores the query returns
+		// hundreds of these.
+		tl.rejected[ReasonOtherMovie] = n
+		s.logger.DebugContext(ctx, "releases rejected", "reason", string(ReasonOtherMovie), "count", n, "remaining", len(results))
 	}
 	if len(results) == 0 {
 		return &Result{
@@ -302,7 +367,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		if cfs, cfErr := s.cfSvc.List(ctx); cfErr == nil {
 			allCFs = cfs
 		} else {
-			s.logger.Warn("auto-search: failed to load custom formats", "error", cfErr)
+			s.logger.WarnContext(ctx, "auto-search: failed to load custom formats", "error", cfErr)
 		}
 		if scores, scErr := s.cfSvc.ListScores(ctx, prof.ID); scErr == nil {
 			profileCFScores = scores
@@ -332,6 +397,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 	for _, r := range results {
 		// The release being replaced, under this GUID or another indexer's.
 		if replacing != nil && (r.GUID == replacing.ReleaseGuid || blocklist.SameTitle(r.Title, replacing.ReleaseTitle)) {
+			s.reject(ctx, tl, r, ReasonBeingReplaced)
 			continue
 		}
 
@@ -339,6 +405,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		// The manual-search UI lets users override these; auto-grab does
 		// not — it picks the next viable candidate instead.
 		if len(r.FilterReasons) > 0 {
+			s.reject(ctx, tl, r, ReasonTooFewSeeders, "filters", r.FilterReasons)
 			continue
 		}
 
@@ -346,8 +413,9 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		if s.blocklistSvc != nil {
 			blocked, blErr := s.blocklistSvc.IsBlocked(ctx, movieID, r.GUID, r.Title)
 			if blErr != nil {
-				s.logger.Warn("auto-search: blocklist check failed", "guid", r.GUID, "error", blErr)
+				s.logger.WarnContext(ctx, "auto-search: blocklist check failed", "release", r.Title, "error", blErr)
 			} else if blocked {
+				s.reject(ctx, tl, r, ReasonBlocklisted)
 				continue
 			}
 		}
@@ -363,6 +431,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 
 		// Skip releases below the profile's minimum custom format score.
 		if prof.MinCustomFormatScore != 0 && cfScore < prof.MinCustomFormatScore {
+			s.reject(ctx, tl, r, ReasonCFScoreBelowMinimum, "custom_format_score", cfScore, "minimum", prof.MinCustomFormatScore)
 			continue
 		}
 
@@ -375,8 +444,16 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 			!strings.EqualFold(currentEdition, mov.PreferredEdition) &&
 			strings.EqualFold(r.Edition, mov.PreferredEdition)
 		if !wantByQuality && !wantByEdition {
+			reason := SkipReason(prof.RejectReason(r.Quality, currentQuality))
+			if reason == "" {
+				reason = ReasonNoUpgradeNeeded
+			}
+			s.reject(ctx, tl, r, reason, "current_quality", currentFileLabel(currentQuality), "profile", prof.Name)
 			continue
 		}
+		tl.passed++
+		s.logger.DebugContext(ctx, "release accepted", "release", r.Title, "indexer", r.Indexer, "quality", r.Quality.Name,
+			"quality_score", r.QualityScore, "custom_format_score", cfScore, "size", r.Size, "seeds", r.Seeds)
 
 		// Try submitting to a download client.
 		if s.downloaderSvc == nil {
@@ -396,9 +473,9 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 			if errors.Is(addErr, downloader.ErrNoCompatibleClient) {
 				return nil, fmt.Errorf("no download client configured for protocol %s", r.Protocol)
 			}
+			tl.rejected[ReasonDownloadClientReject]++
 			// Download client rejected this release — auto-blocklist and try next.
-			s.logger.Warn("auto-search: download client rejected release, trying next",
-				"movie_id", movieID,
+			s.logger.WarnContext(ctx, "auto-search: download client rejected release, trying next",
 				"release", r.Title,
 				"error", addErr,
 			)
@@ -406,8 +483,8 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 				blErr := s.blocklistSvc.Add(ctx, movieID, r.GUID, r.Title,
 					r.IndexerID, string(r.Protocol), r.Size, "auto-search: download client rejected")
 				if blErr != nil && !errors.Is(blErr, blocklist.ErrAlreadyBlocklisted) {
-					s.logger.Warn("auto-search: failed to auto-blocklist",
-						"guid", r.GUID, "error", blErr)
+					s.logger.WarnContext(ctx, "auto-search: failed to auto-blocklist",
+						"release", r.Title, "error", blErr)
 				}
 			}
 			// Surface the rejection as an activity entry so the
@@ -429,7 +506,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		// The same torrent under another title: the client still has one
 		// torrent, so there is nothing to swap to.
 		if replacing != nil && itemID != "" && strings.EqualFold(itemID, dbutil.NullStringValue(replacing.ClientItemID)) {
-			s.logger.Info("auto-search: candidate is the stalled torrent itself, trying next", "movie_id", movieID, "release", r.Title)
+			s.logger.InfoContext(ctx, "auto-search: candidate is the stalled torrent itself, trying next", "release", r.Title)
 			continue
 		}
 
@@ -437,8 +514,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		if currentQuality != nil {
 			conflicts := conflict.Compare(*currentQuality, r.Quality, currentEdition, r.Edition)
 			for _, c := range conflicts {
-				s.logger.Warn("auto-search: conflict detected",
-					"movie_id", movieID,
+				s.logger.InfoContext(ctx, "auto-search: grabbing despite a quality conflict",
 					"release", r.Title,
 					"conflict", c.Summary,
 				)
@@ -481,7 +557,7 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		if grabErr != nil && replacing != nil {
 			s.takeBack(ctx, dcID, itemID)
 			if err := s.indexerSvc.RestoreGrab(ctx, *replacing); err != nil {
-				s.logger.Warn("auto-search: could not reopen the grab being replaced", "grab_id", replacing.ID, "error", err)
+				s.logger.WarnContext(ctx, "auto-search: could not reopen the grab being replaced", "grab_id", replacing.ID, "error", err)
 			}
 		}
 		if grabErr != nil {
@@ -498,13 +574,6 @@ func (s *Service) searchAndGrab(ctx context.Context, movieID string, replacing *
 		if !r.SeedsVerified {
 			s.indexerSvc.NoteAdvertisedSeeds(ctx, r.IndexerID, r.GUID, r.ListedSeeds())
 		}
-
-		s.logger.Info("auto-search: grabbed release",
-			"movie_id", movieID,
-			"movie_title", mov.Title,
-			"release", r.Title,
-			"quality_score", r.QualityScore,
-		)
 
 		var bd json.RawMessage
 		if len(breakdownJSON) > 0 {
@@ -545,7 +614,7 @@ func (s *Service) takeBack(ctx context.Context, clientID, itemID string) {
 		err = client.Remove(ctx, itemID, false)
 	}
 	if err != nil {
-		s.logger.Warn("auto-search: could not take an unrecorded download back out of its client", "item_id", itemID, "error", err)
+		s.logger.WarnContext(ctx, "auto-search: could not take an unrecorded download back out of its client", "item_id", itemID, "error", err)
 	}
 }
 
@@ -567,6 +636,7 @@ func (s *Service) SearchMovieExplain(ctx context.Context, movieID string) (*Expl
 	}
 
 	allowedIndexerIDs, _ := s.allowedEntityIDs(ctx, movieID)
+	ctx = beaconlog.With(ctx, "movie_id", movieID, "dry_run", true)
 
 	query := plugin.SearchQuery{
 		TMDBID: mov.TMDBID, IMDBID: mov.IMDBID,
@@ -802,6 +872,7 @@ func (s *Service) SearchMovies(ctx context.Context, movieIDs []string) *BulkResu
 	}
 
 	wg.Wait()
+	s.logger.InfoContext(ctx, "bulk search finished", "searched", bulk.Searched, "grabbed", bulk.Grabbed)
 
 	// Publish completion event.
 	if s.bus != nil {

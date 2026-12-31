@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -39,13 +41,17 @@ type UpdateRequest = CreateRequest
 
 // Service manages quality profiles.
 type Service struct {
-	q   dbgen.Querier
-	bus *events.Bus
+	q      dbgen.Querier
+	bus    *events.Bus
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new Service backed by the given querier and event bus.
 func NewService(q dbgen.Querier, bus *events.Bus) *Service {
-	return &Service{q: q, bus: bus}
+	return &Service{q: q, bus: bus, logger: applog.Discard()}
 }
 
 // Create creates a new quality profile and returns the persisted domain type.
@@ -88,6 +94,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Profile, error
 	if err != nil {
 		return Profile{}, fmt.Errorf("inserting quality profile: %w", err)
 	}
+	s.logger.InfoContext(ctx, "quality profile created", "quality_profile", row.Name, "quality_profile_id", row.ID, "managed_by_pulse", row.ManagedByPulse)
 
 	return rowToProfile(row)
 }
@@ -131,6 +138,7 @@ func (s *Service) CreateManaged(ctx context.Context, id string, req CreateReques
 	if err != nil {
 		return Profile{}, fmt.Errorf("inserting managed quality profile: %w", err)
 	}
+	s.logger.InfoContext(ctx, "quality profile created", "quality_profile", row.Name, "quality_profile_id", row.ID, "managed_by_pulse", row.ManagedByPulse)
 	return rowToProfile(row)
 }
 
@@ -165,6 +173,7 @@ func (s *Service) DetachFromPulse(ctx context.Context, id string) error {
 	if err := s.q.DetachQualityProfileFromPulse(ctx, id); err != nil {
 		return fmt.Errorf("detaching quality profile %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "quality profile no longer follows Pulse", "quality_profile_id", id)
 	return nil
 }
 
@@ -204,7 +213,8 @@ func (s *Service) List(ctx context.Context) ([]Profile, error) {
 func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Profile, error) {
 	// Confirm the profile exists before attempting an update so we can
 	// distinguish "not found" from other DB errors.
-	if _, err := s.q.GetQualityProfile(ctx, id); err != nil {
+	existing, err := s.q.GetQualityProfile(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Profile{}, ErrNotFound
 		}
@@ -245,6 +255,13 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Pro
 	if err != nil {
 		return Profile{}, fmt.Errorf("updating quality profile %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "quality profile changed", append([]any{"quality_profile", row.Name, "quality_profile_id", id}, applog.Diff(
+		"cutoff", existing.CutoffJson, row.CutoffJson,
+		"qualities", existing.QualitiesJson, row.QualitiesJson,
+		"upgrade_allowed", existing.UpgradeAllowed, row.UpgradeAllowed,
+		"min_custom_format_score", existing.MinCustomFormatScore, row.MinCustomFormatScore,
+		"upgrade_until_custom_format_score", existing.UpgradeUntilCfScore, row.UpgradeUntilCfScore,
+	)...)...)
 
 	return rowToProfile(row)
 }
@@ -253,7 +270,8 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Pro
 // and ErrInUse if any movie or library currently references it.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	// Confirm existence first.
-	if _, err := s.q.GetQualityProfile(ctx, id); err != nil {
+	existing, err := s.q.GetQualityProfile(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -275,6 +293,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteQualityProfile(ctx, id); err != nil {
 		return fmt.Errorf("deleting quality profile %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "quality profile deleted", "quality_profile", existing.Name, "quality_profile_id", id)
 	return nil
 }
 

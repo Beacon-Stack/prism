@@ -54,6 +54,9 @@ func (f *fakeQuerier) CreateMovieFile(_ context.Context, p dbgen.CreateMovieFile
 	}
 	return dbgen.MovieFile{}, nil
 }
+func (f *fakeQuerier) ListMovieFiles(context.Context, string) ([]dbgen.MovieFile, error) {
+	return nil, nil
+}
 func (f *fakeQuerier) UpdateMoviePath(_ context.Context, p dbgen.UpdateMoviePathParams) (dbgen.Movie, error) {
 	f.mu.Lock()
 	f.updatedPath = &p

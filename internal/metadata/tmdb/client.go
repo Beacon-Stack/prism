@@ -26,7 +26,6 @@ const (
 	defaultBaseURL = "https://api.themoviedb.org/3"
 	httpTimeout    = 30 * time.Second
 	userAgent      = "Prism/0.1.0"
-	redactedAPIKey = "***"
 
 	// TMDB allows ~50 req/s; we stay well under it to leave headroom for
 	// bursts (Discover browsing, bulk imports) and avoid 429s.
@@ -744,12 +743,6 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	// Log the URL with the API key redacted.
-	c.logger.InfoContext(ctx, "tmdb request",
-		slog.String("method", http.MethodGet),
-		slog.String("url", redactAPIKey(rawURL, c.apiKey)),
-	)
-
 	if c.limiter != nil {
 		if err := c.limiter.Wait(ctx); err != nil {
 			return fmt.Errorf("rate limiter: %w", err)
@@ -757,7 +750,19 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, dst an
 	}
 
 	start, status := time.Now(), 0
-	defer func() { c.metrics.done(start, instrument.HTTPOutcome(ctx, status, err)) }()
+	defer func() {
+		c.metrics.done(start, instrument.HTTPOutcome(ctx, status, err))
+		// The path and not the URL: the query string holds the API key.
+		attrs := []slog.Attr{
+			slog.String("path", path),
+			slog.Int("status", status),
+			slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+		}
+		if err != nil {
+			attrs = append(attrs, slog.Any("error", err))
+		}
+		c.logger.LogAttrs(ctx, slog.LevelDebug, "tmdb request", attrs...)
+	}()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("executing request: %w", err)
@@ -854,13 +859,4 @@ func mapStatus(tmdbStatus string) string {
 		return "released"
 	}
 	return "announced"
-}
-
-// redactAPIKey replaces the api_key query parameter value in a URL string with "***".
-// This is a best-effort operation; the original string is returned if parsing fails.
-func redactAPIKey(rawURL, apiKey string) string {
-	if apiKey == "" {
-		return rawURL
-	}
-	return strings.ReplaceAll(rawURL, "api_key="+apiKey, "api_key="+redactedAPIKey)
 }

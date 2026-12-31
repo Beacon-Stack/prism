@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/downloader"
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/library"
@@ -91,7 +93,11 @@ type Service struct {
 	libraries   *library.Service
 	indexers    *indexer.Service
 	downloaders *downloader.Service
+	logger      *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates an import Service wired to the given core services.
 func NewService(
@@ -106,7 +112,7 @@ func NewService(
 		qualities:   qualities,
 		libraries:   libraries,
 		indexers:    indexers,
-		downloaders: downloaders,
+		downloaders: downloaders, logger: applog.Discard(),
 	}
 }
 
@@ -184,6 +190,7 @@ func (s *Service) Preview(ctx context.Context, radarrURL, apiKey string) (*Previ
 // Execute imports data from Radarr into Prism according to opts.
 // It proceeds best-effort: individual failures are collected in ImportResult.Errors.
 func (s *Service) Execute(ctx context.Context, radarrURL, apiKey string, opts ImportOptions) (*ImportResult, error) {
+	ctx = applog.Bulk(applog.Trigger(ctx, "radarr_import"))
 	c := NewClient(radarrURL, apiKey)
 
 	if _, err := c.GetStatus(ctx); err != nil {
@@ -411,6 +418,9 @@ func (s *Service) Execute(ctx context.Context, radarrURL, apiKey string, opts Im
 		}
 	}
 
+	s.logger.InfoContext(ctx, "imported from Radarr", "movies", result.Movies.Imported, "quality_profiles", result.QualityProfiles.Imported,
+		"libraries", result.Libraries.Imported, "indexers", result.Indexers.Imported, "download_clients", result.DownloadClients.Imported,
+		"problems", len(result.Errors))
 	return result, nil
 }
 

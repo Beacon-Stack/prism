@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/beacon-stack/prism/internal/core/mediainfo"
@@ -52,7 +53,7 @@ func RegisterMediainfoRoutes(api huma.API, mediaSvc *mediainfo.Service) {
 		}
 		// Fire in the background; the client polls or watches WebSocket events.
 		go func() {
-			_, _ = mediaSvc.ScanAll(context.Background())
+			_, _ = mediaSvc.ScanAll(beaconlog.Detach(ctx))
 		}()
 		return nil, nil
 	})

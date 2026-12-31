@@ -54,7 +54,8 @@ func (s *Service) MatchToTMDB(ctx context.Context, movieID string, tmdbID int) (
 	}
 
 	// Ensure the target movie exists.
-	if _, err := s.q.GetMovie(ctx, movieID); err != nil {
+	existing, err := s.q.GetMovie(ctx, movieID)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Movie{}, ErrNotFound
 		}
@@ -77,6 +78,8 @@ func (s *Service) MatchToTMDB(ctx context.Context, movieID string, tmdbID int) (
 	}); err != nil {
 		return Movie{}, fmt.Errorf("updating tmdb_id for movie %q: %w", movieID, err)
 	}
+
+	s.logger.InfoContext(ctx, "movie matched to TMDB", "movie_id", movieID, "title", existing.Title, "tmdb_id", tmdbID)
 
 	// RefreshMetadata reads the updated tmdb_id from the DB and fetches full
 	// metadata from TMDB.
@@ -239,6 +242,10 @@ func (s *Service) RefreshMetadata(ctx context.Context, id string) (Movie, error)
 			slog.Any("error", err),
 		)
 	}
+
+	// One movie of many in the nightly refresh, or one a person asked for,
+	// whose request is already in the log.
+	s.logger.DebugContext(ctx, "movie metadata refreshed", "movie_id", id, "title", row.Title, "status", row.Status)
 
 	// Re-fetch to get the final state including the refreshed timestamp.
 	return s.Get(ctx, row.ID)

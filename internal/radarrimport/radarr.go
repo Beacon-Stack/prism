@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/safedialer"
 )
 
@@ -144,7 +145,7 @@ func NewClient(baseURL, apiKey string) *Client {
 		// LANTransport allows RFC-1918 and loopback (Radarr is typically on
 		// localhost or a LAN address) while still blocking cloud-metadata
 		// link-local ranges (169.254.169.254 etc.).
-		http: &http.Client{Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http: &http.Client{Timeout: 30 * time.Second, Transport: applog.Outbound("radarr_import", safedialer.LANTransport())},
 	}
 }
 

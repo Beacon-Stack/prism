@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
@@ -60,7 +62,11 @@ type Service struct {
 	cache sync.Map // config ID → plugin.DownloadClient
 
 	submissions *instrument.Calls // nil until Instrument
+	logger      *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // Instrument counts and times the releases handed to download clients.
 // Clients are labelled by id; prism_download_client_info
@@ -77,7 +83,7 @@ func (s *Service) Instrument(reg prometheus.Registerer) {
 
 // NewService creates a new Service.
 func NewService(q dbgen.Querier, reg *registry.Registry, bus *events.Bus) *Service {
-	return &Service{q: q, reg: reg, bus: bus}
+	return &Service{q: q, reg: reg, bus: bus, logger: applog.Discard()}
 }
 
 // clientFor returns a cached or freshly-created download client for the given
@@ -129,6 +135,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Config, error)
 	if err != nil {
 		return Config{}, fmt.Errorf("inserting download client config: %w", err)
 	}
+	s.logger.InfoContext(ctx, "download client created", "download_client", row.Name, "download_client_id", row.ID, "kind", row.Kind, "enabled", row.Enabled)
 	return rowToConfig(row)
 }
 
@@ -197,12 +204,15 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Con
 		return Config{}, fmt.Errorf("updating download client %q: %w", id, err)
 	}
 	s.evictClient(id)
+	s.logger.InfoContext(ctx, "download client changed", "download_client", row.Name, "download_client_id", id, "kind", row.Kind,
+		"enabled", row.Enabled, "priority", row.Priority, "settings_changed", existing.Settings != row.Settings)
 	return rowToConfig(row)
 }
 
 // Delete removes a download client config. Returns ErrNotFound if absent.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	if _, err := s.q.GetDownloadClientConfig(ctx, id); err != nil {
+	existing, err := s.q.GetDownloadClientConfig(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -212,11 +222,20 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("deleting download client %q: %w", id, err)
 	}
 	s.evictClient(id)
+	s.logger.InfoContext(ctx, "download client deleted", "download_client", existing.Name, "download_client_id", id)
 	return nil
 }
 
-// Test instantiates the plugin and verifies connectivity to the download client.
+// Test checks the download client because a person asked, and logs the
+// answer.
 func (s *Service) Test(ctx context.Context, id string) error {
+	err := s.Ping(ctx, id)
+	applog.Tested(ctx, s.logger, "download client", id, err)
+	return err
+}
+
+// Ping instantiates the plugin and verifies connectivity to the download client.
+func (s *Service) Ping(ctx context.Context, id string) error {
 	cfg, err := s.Get(ctx, id)
 	if err != nil {
 		return err
@@ -264,12 +283,15 @@ func (s *Service) Add(ctx context.Context, r plugin.Release, allowedIDs []string
 			return "", "", fmt.Errorf("initialising download client %q (%s): %w", cfg.Name, cfg.Kind, err)
 		}
 		if client.Protocol() != r.Protocol {
+			s.logger.DebugContext(ctx, "download client passed over: other protocol", "download_client", cfg.Name, "release", r.Title, "protocol", r.Protocol)
 			continue
 		}
 
 		start := time.Now()
 		itemID, err := client.Add(ctx, r)
 		s.submissions.Done(start, instrument.Outcome(ctx, err), cfg.ID)
+		s.logger.DebugContext(ctx, "handed release to download client", "download_client", cfg.Name, "release", r.Title,
+			"accepted", err == nil, "duration_ms", time.Since(start).Milliseconds())
 		if err != nil {
 			return "", "", fmt.Errorf("adding release to %q (%s): %w", cfg.Name, cfg.Kind, err)
 		}

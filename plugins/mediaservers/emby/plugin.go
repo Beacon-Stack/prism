@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/safedialer"
 	"github.com/beacon-stack/prism/internal/serveraddr"
@@ -67,7 +68,7 @@ func New(cfg Config) *Server {
 	}
 	return &Server{
 		cfg:    cfg,
-		client: &http.Client{Timeout: 30 * time.Second, Transport: transport},
+		client: &http.Client{Timeout: 30 * time.Second, Transport: applog.Outbound("mediaserver", transport)},
 	}
 }
 

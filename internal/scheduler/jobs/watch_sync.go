@@ -16,22 +16,18 @@ func WatchSync(svc *watchsync.Service, logger *slog.Logger) scheduler.Job {
 		Name:     "watch_sync",
 		Interval: 6 * time.Hour,
 		Fn: func(ctx context.Context) error {
-			logger.Info("task started", "task", "watch_sync")
 			start := time.Now()
 
 			if err := svc.Sync(ctx); err != nil {
-				logger.Warn("task completed with errors",
-					"task", "watch_sync",
+				logger.WarnContext(ctx, "task finished with errors",
 					"error", err,
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
 				return err
 			}
 
-			logger.Info("task finished",
-				"task", "watch_sync",
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
+			// The sync logs its own summary when it found something.
+			finished(ctx, logger, start, 0)
 			return nil
 		},
 	}

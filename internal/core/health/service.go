@@ -5,6 +5,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/downloader"
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/library"
@@ -46,6 +48,9 @@ type Service struct {
 	dlSvc  *downloader.Service
 	idxSvc *indexer.Service
 	logger *slog.Logger
+	// failures holds what is failing, by "library:<id>" and the like, so
+	// that a check is logged when it goes bad and when it recovers.
+	failures *applog.Failures
 
 	mu   sync.Mutex
 	last Last
@@ -79,7 +84,21 @@ func NewService(
 	idxSvc *indexer.Service,
 	logger *slog.Logger,
 ) *Service {
-	return &Service{libSvc: libSvc, dlSvc: dlSvc, idxSvc: idxSvc, logger: logger}
+	return &Service{libSvc: libSvc, dlSvc: dlSvc, idxSvc: idxSvc, logger: logger, failures: applog.NewFailures(logger)}
+}
+
+// noted logs what one check found, when it differs from last time. severe
+// marks a failure that will not mend by waiting.
+func (s *Service) noted(ctx context.Context, what, id, name string, err error, severe bool) {
+	if ctx.Err() != nil {
+		return // the caller left; the check failed for that reason alone
+	}
+	key := what + ":" + id
+	if err == nil {
+		s.failures.OK(ctx, key, "health check recovered", "check", what, "id", id, "name", name)
+		return
+	}
+	s.failures.Failed(ctx, key, severe, "health check failed", "check", what, "id", id, "name", name, "error", err)
 }
 
 // Check runs all health checks and returns an aggregated report.
@@ -137,6 +156,7 @@ func (s *Service) checkLibraryPaths(ctx context.Context, up map[string]bool) Che
 	for _, lib := range libs {
 		err := checkPathAccessible(lib.RootPath)
 		up[lib.ID] = err == nil
+		s.noted(ctx, "library", lib.ID, lib.Name, err, !errors.Is(err, errEmpty))
 		if err != nil {
 			issues = append(issues, fmt.Sprintf("%s: %v", lib.Name, err))
 		}
@@ -175,8 +195,9 @@ func (s *Service) checkDownloadClients(ctx context.Context, up map[string]bool) 
 			continue
 		}
 		enabled++
-		err := s.dlSvc.Test(ctx, c.ID)
+		err := s.dlSvc.Ping(ctx, c.ID)
 		up[c.ID] = err == nil
+		s.noted(ctx, "download_client", c.ID, c.Name, err, applog.Refused(err))
 		if err != nil {
 			failed++
 			issues = append(issues, fmt.Sprintf("%s: %v", c.Name, err))
@@ -230,8 +251,9 @@ func (s *Service) checkIndexers(ctx context.Context, up map[string]bool) CheckRe
 			continue
 		}
 		enabled++
-		err := s.idxSvc.Test(ctx, idx.ID)
+		err := s.idxSvc.Ping(ctx, idx.ID)
 		up[idx.ID] = err == nil
+		s.noted(ctx, "indexer", idx.ID, idx.Name, err, applog.Refused(err))
 		if err != nil {
 			failed++
 			issues = append(issues, fmt.Sprintf("%s: %v", idx.Name, err))
@@ -266,6 +288,10 @@ func (s *Service) checkIndexers(ctx context.Context, up map[string]bool) CheckRe
 	}
 }
 
+// errEmpty is a library folder with nothing in it: a new library, or a
+// share that is not mounted.
+var errEmpty = errors.New("directory is empty")
+
 // checkPathAccessible verifies that path exists, is a directory, and contains
 // at least one entry.
 func checkPathAccessible(path string) error {
@@ -281,7 +307,7 @@ func checkPathAccessible(path string) error {
 		return fmt.Errorf("cannot read directory: %w", err)
 	}
 	if len(entries) == 0 {
-		return fmt.Errorf("directory is empty")
+		return errEmpty
 	}
 	return nil
 }

@@ -121,7 +121,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Use(chimiddleware.RequestID)
 	r.Use(middleware.SecurityHeaders)
 	r.Use(middleware.MaxRequestBodySize(1 << 20)) // 1 MiB max request body
-	r.Use(beaconlog.RequestLogger(cfg.Logger, beaconlog.RequestOptions{}))
+	r.Use(beaconlog.RequestLogger(cfg.Logger, beaconlog.RequestOptions{Changes: true}))
 	// Outside Recovery, so the 500 a panic becomes is counted.
 	r.Use(cfg.Metrics.Middleware)
 	r.Use(middleware.Recovery(cfg.Logger))
@@ -139,7 +139,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 
 	// Everything registered on protected goes through the gate. It is
 	// attached per route, not by path prefix, so nothing routes around it.
-	protected := r.With(gate.Middleware)
+	protected := r.With(gate.Middleware, middleware.Caller(gate))
 
 	// Metrics for Prometheus. Behind the gate like everything else: the
 	// figures describe the library and name the services in use. A scraper
@@ -180,6 +180,8 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		"By default requests from the local network need no credentials and others are refused. " +
 		"When a login is required, browsers log in with POST /api/v1/auth/login; other clients provide X-Api-Key."
 
+	humaConfig.Transformers = append(humaConfig.Transformers, middleware.LogErrors(cfg.Logger))
+
 	humaAPI := humachi.New(protected, humaConfig)
 
 	// Register X-Api-Key security scheme so the docs UI shows an Authorize
@@ -215,7 +217,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	}
 
 	if cfg.LibraryService != nil {
-		v1.RegisterLibraryRoutes(humaAPI, cfg.LibraryService, cfg.MovieService)
+		v1.RegisterLibraryRoutes(humaAPI, cfg.LibraryService, cfg.MovieService, cfg.Logger)
 	}
 
 	if cfg.MovieService != nil {
@@ -357,6 +359,7 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		v3Config.DocsPath = ""
 		v3Config.OpenAPIPath = ""
 		v3Config.SchemasPath = ""
+		v3Config.Transformers = append(v3Config.Transformers, middleware.LogErrors(cfg.Logger))
 		v3API := humachi.New(protected, v3Config)
 		v3.RegisterRoutes(v3API, v3.Config{
 			DB:             cfg.DB,

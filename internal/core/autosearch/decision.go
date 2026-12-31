@@ -15,6 +15,9 @@ const (
 	ReasonEditionNotPreferred  SkipReason = "edition_not_preferred"
 	ReasonDownloadClientReject SkipReason = "download_client_rejected"
 	ReasonAlreadyDownloading   SkipReason = "already_downloading"
+	ReasonOtherMovie           SkipReason = "other_movie"
+	ReasonBeingReplaced        SkipReason = "being_replaced"
+	ReasonTooFewSeeders        SkipReason = "too_few_seeders"
 )
 
 // ReleaseDecision records the outcome for one candidate release during search.
