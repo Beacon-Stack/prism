@@ -168,7 +168,7 @@ func (s *Service) For(ctx context.Context, movies []movie.Movie) map[string]Info
 	if s.queue != nil {
 		items, err := s.queue.GetQueue(ctx)
 		if err != nil && s.logger != nil {
-			s.logger.Warn("availability: reading queue", "error", err)
+			s.logger.WarnContext(ctx, "availability: reading queue", "error", err)
 		}
 		for _, it := range items {
 			if it.Status == "failed" || it.Status == "removed" || it.Status == "completed" {

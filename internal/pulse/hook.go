@@ -1,10 +1,12 @@
 package pulse
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/downloader"
 	"github.com/beacon-stack/prism/internal/core/indexer"
 )
@@ -21,14 +23,10 @@ func (i *Integration) SyncHandler(indexerSvc *indexer.Service, dlSvc *downloader
 			return
 		}
 
+		ctx := applog.Trigger(beaconlog.Detach(r.Context()), "pulse_sync")
 		go func() {
-			ctx := context.Background()
-			if err := i.counted(ctx, "indexers", i.SyncIndexers(ctx, indexerSvc)); err != nil {
-				i.logger.Warn("pulse: push-triggered indexer sync failed", "error", err)
-			}
-			if err := i.counted(ctx, "download_clients", i.SyncDownloadClients(ctx, dlSvc)); err != nil {
-				i.logger.Warn("pulse: push-triggered download client sync failed", "error", err)
-			}
+			i.synced(ctx, "indexers", i.SyncIndexers(ctx, indexerSvc))
+			i.synced(ctx, "download_clients", i.SyncDownloadClients(ctx, dlSvc))
 		}()
 
 		w.Header().Set("Content-Type", "application/json")

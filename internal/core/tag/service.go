@@ -5,9 +5,11 @@ package tag
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 )
@@ -27,12 +29,16 @@ type Tag struct {
 
 // Service manages tags and their entity associations.
 type Service struct {
-	q dbgen.Querier
+	q      dbgen.Querier
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new Service.
 func NewService(q dbgen.Querier) *Service {
-	return &Service{q: q}
+	return &Service{q: q, logger: applog.Discard()}
 }
 
 // List returns all tags with usage counts.
@@ -82,6 +88,7 @@ func (s *Service) Create(ctx context.Context, name string) (Tag, error) {
 		}
 		return Tag{}, fmt.Errorf("creating tag: %w", err)
 	}
+	s.logger.InfoContext(ctx, "tag created", "tag", row.Name, "tag_id", row.ID)
 	return Tag{ID: row.ID, Name: row.Name}, nil
 }
 
@@ -94,6 +101,7 @@ func (s *Service) Update(ctx context.Context, id, name string) (Tag, error) {
 		}
 		return Tag{}, fmt.Errorf("updating tag %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "tag renamed", "tag", row.Name, "tag_id", id)
 	return Tag{ID: row.ID, Name: row.Name}, nil
 }
 
@@ -102,6 +110,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteTag(ctx, id); err != nil {
 		return fmt.Errorf("deleting tag %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "tag deleted", "tag_id", id)
 	return nil
 }
 

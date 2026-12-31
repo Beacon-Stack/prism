@@ -9,10 +9,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/customformat/presets"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -69,12 +71,16 @@ type UpdateRequest struct {
 
 // Service manages custom format CRUD.
 type Service struct {
-	q dbgen.Querier
+	q      dbgen.Querier
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new custom format Service.
 func NewService(q dbgen.Querier) *Service {
-	return &Service{q: q}
+	return &Service{q: q, logger: applog.Discard()}
 }
 
 // List returns all custom formats ordered by name.
@@ -125,6 +131,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (CustomFormat, 
 		}
 		return CustomFormat{}, fmt.Errorf("creating custom format: %w", err)
 	}
+	s.logger.InfoContext(ctx, "custom format created", "custom_format", row.Name, "custom_format_id", row.ID)
 	return fromRow(row)
 }
 
@@ -148,6 +155,7 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Cus
 		}
 		return CustomFormat{}, fmt.Errorf("updating custom format %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "custom format changed", "custom_format", row.Name, "custom_format_id", id)
 	return fromRow(row)
 }
 
@@ -156,6 +164,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteCustomFormat(ctx, id); err != nil {
 		return fmt.Errorf("deleting custom format %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "custom format deleted", "custom_format_id", id)
 	return nil
 }
 
@@ -186,6 +195,7 @@ func (s *Service) SetScores(ctx context.Context, profileID string, scores map[st
 			return fmt.Errorf("setting score for format %q: %w", cfID, err)
 		}
 	}
+	s.logger.InfoContext(ctx, "custom format scores changed", "quality_profile_id", profileID, "formats", len(scores))
 	return nil
 }
 

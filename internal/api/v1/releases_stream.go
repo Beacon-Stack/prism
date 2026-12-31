@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/conflict"
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/movie"
@@ -63,7 +65,7 @@ func (rs *releaseSearch) verifySeeds(ctx context.Context, seedSvc *seedcheck.Ser
 		return titlematch.Matches(r.Title, rs.movie.Title, rs.movie.Year)
 	})
 	if err != nil && !errors.Is(err, seedcheck.ErrUnavailable) && logger != nil {
-		logger.Warn("search: seed check failed, showing the indexers' counts", "movie_id", rs.movie.ID, "error", err)
+		logger.WarnContext(ctx, "search: seed check failed, showing the indexers' counts", "error", err)
 	}
 }
 
@@ -77,6 +79,16 @@ type releaseSearch struct {
 	currentQuality *plugin.Quality
 	currentEdition string
 	grabsByGUID    map[string]dbgen.GrabHistory
+}
+
+// manualSearch marks ctx as a search for m that a person is waiting for.
+func manualSearch(ctx context.Context, m movie.Movie) context.Context {
+	return beaconlog.With(applog.Trigger(ctx, "manual"), "movie_id", m.ID, "title", m.Title)
+}
+
+// logShown says what came of a search a person looks through themselves.
+func (rs *releaseSearch) logShown(ctx context.Context, logger *slog.Logger, considered, shown int) {
+	logger.InfoContext(ctx, "manual search finished", "considered", considered, "shown", shown, "for_other_movies", considered-shown)
 }
 
 func newReleaseSearch(ctx context.Context, movieID string, indexerSvc *indexer.Service, movieSvc *movie.Service, qualitySvc *quality.Service) (*releaseSearch, error) {
@@ -144,7 +156,7 @@ func (rs *releaseSearch) streamBody(snap indexer.Snapshot) releaseStreamBody {
 // streamReleases runs the search and writes one JSON line each time an
 // indexer answers, holding everything found so far; the last has done=true.
 func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseSearch, seedSvc *seedcheck.Service, logger *slog.Logger) {
-	ctx := hctx.Context()
+	ctx := manualSearch(hctx.Context(), rs.movie)
 	hctx.SetHeader("Content-Type", "application/x-ndjson")
 	hctx.SetHeader("Cache-Control", "no-store")
 	hctx.SetHeader("X-Accel-Buffering", "no") // don't let a proxy hold the lines back
@@ -207,6 +219,7 @@ func streamReleases(hctx huma.Context, indexerSvc *indexer.Service, rs *releaseS
 				rs.verifySeeds(ctx, seedSvc, indexerSvc, snap.Results, logger)
 			}
 			_ = send(snap)
+			rs.logShown(ctx, logger, len(snap.Results), len(rs.bodies(snap.Results)))
 			return
 		}
 	}

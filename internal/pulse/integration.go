@@ -13,6 +13,7 @@ import (
 
 	"github.com/beacon-stack/pulse/pkg/sdk"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/config"
 	"github.com/beacon-stack/prism/internal/instrument"
 	"github.com/beacon-stack/prism/internal/version"
@@ -21,9 +22,10 @@ import (
 // Integration wraps the Pulse SDK client and provides
 // Prism-specific convenience methods.
 type Integration struct {
-	Client *sdk.Client
-	logger *slog.Logger
-	syncs  *instrument.Calls // nil until Instrument
+	Client   *sdk.Client
+	logger   *slog.Logger
+	syncs    *instrument.Calls // nil until Instrument
+	failures *applog.Failures  // by what is synced
 }
 
 // Instrument exposes the connection to Pulse and how each sync from it
@@ -37,10 +39,17 @@ func (i *Integration) Instrument(reg prometheus.Registerer) {
 	})
 }
 
-// counted records how a sync of what went and returns its error.
-func (i *Integration) counted(ctx context.Context, what string, err error) error {
+// synced records how a sync of what went. Pulse is asked every half
+// minute, so while it is away only the first failure is worth a WARN.
+func (i *Integration) synced(ctx context.Context, what string, err error) {
 	i.syncs.Count(instrument.Outcome(ctx, err), what)
-	return err
+	if err != nil {
+		if ctx.Err() == nil {
+			i.failures.Failed(ctx, what, applog.Refused(err), "could not sync from Pulse", "what", what, "error", err)
+		}
+		return
+	}
+	i.failures.OK(ctx, what, "syncing from Pulse again", "what", what)
 }
 
 // New creates and registers with Pulse. Returns nil (not an error)
@@ -63,7 +72,7 @@ func New(cfg config.PulseConfig, serverHost string, serverPort int, serviceAPIKe
 			return nil, nil
 		}
 		apiKey = discovered
-		logger.Info("pulse: auto-discovered API key from local config file")
+		logger.Debug("pulse: auto-discovered API key from local config file")
 	}
 
 	apiURL := fmt.Sprintf("http://%s:%d", serverHost, serverPort)
@@ -109,7 +118,7 @@ func New(cfg config.PulseConfig, serverHost string, serverPort int, serviceAPIKe
 		return nil, nil
 	}
 
-	return &Integration{Client: client, logger: logger}, nil
+	return &Integration{Client: client, logger: logger, failures: applog.NewFailures(logger)}, nil
 }
 
 // Close stops heartbeats. Does not deregister — the service stays registered

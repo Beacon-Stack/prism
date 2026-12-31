@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/safedialer"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -71,7 +72,7 @@ func New(cfg Config) *Client {
 	jar, _ := cookiejar.New(nil)
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: applog.Outbound("downloader", safedialer.LANTransport())},
 	}
 }
 
@@ -330,7 +331,7 @@ func (c *Client) addTorrentURL(ctx context.Context, torrentURL string) (string, 
 // errMagnetRedirect instead of following it (Go's HTTP client cannot do so).
 func (c *Client) fetchURL(ctx context.Context, rawURL string) ([]byte, error) {
 	client := &http.Client{
-		Transport: safedialer.LANTransport(),
+		Transport: applog.Outbound("downloader", safedialer.LANTransport()),
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 			if strings.HasPrefix(req.URL.String(), "magnet:") {

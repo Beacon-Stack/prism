@@ -14,9 +14,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/config"
 	db "github.com/beacon-stack/prism/internal/db/generated"
 )
@@ -47,12 +49,16 @@ type Store interface {
 // table and falls back to the ldflag-baked defaults when no override
 // is set.
 type Resolver struct {
-	store Store
+	store  Store
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (r *Resolver) SetLogger(logger *slog.Logger) { r.logger = logger }
 
 // NewResolver constructs a Resolver backed by the given settings store.
 func NewResolver(store Store) *Resolver {
-	return &Resolver{store: store}
+	return &Resolver{store: store, logger: applog.Discard()}
 }
 
 // EffectiveKey returns the key that should actually be used for API
@@ -86,11 +92,15 @@ func (r *Resolver) SetOverride(ctx context.Context, name, value string) error {
 	if value == "" {
 		return errors.New("override value cannot be empty; use ClearOverride to revert to the baked default")
 	}
-	return r.store.SetSetting(ctx, db.SetSettingParams{
+	err := r.store.SetSetting(ctx, db.SetSettingParams{
 		Key:       overrideKey(name),
 		Value:     value,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
+	if err == nil {
+		r.logger.InfoContext(ctx, "provider key changed", "provider", name)
+	}
+	return err
 }
 
 // ClearOverride removes any stored override for the named provider.
@@ -98,7 +108,11 @@ func (r *Resolver) ClearOverride(ctx context.Context, name string) error {
 	if !isKnown(name) {
 		return fmt.Errorf("unknown provider %q", name)
 	}
-	return r.store.DeleteSetting(ctx, overrideKey(name))
+	err := r.store.DeleteSetting(ctx, overrideKey(name))
+	if err == nil {
+		r.logger.InfoContext(ctx, "provider key set back to the built-in one", "provider", name)
+	}
+	return err
 }
 
 // HasOverride reports whether an override is currently stored.

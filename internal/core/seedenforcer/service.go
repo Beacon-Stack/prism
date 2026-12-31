@@ -8,6 +8,8 @@ import (
 	"context"
 	"log/slog"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
@@ -56,9 +58,11 @@ func (s *Service) handle(ctx context.Context, e events.Event) {
 
 	grab, err := s.q.GetGrabByID(ctx, grabID)
 	if err != nil {
-		s.logger.Warn("seedenforcer: could not load grab", "grab_id", grabID, "error", err)
+		s.logger.WarnContext(ctx, "seedenforcer: could not load grab", "grab_id", grabID, "error", err)
 		return
 	}
+
+	ctx = beaconlog.With(ctx, "grab_id", grab.ID, "movie_id", grab.MovieID)
 
 	// Only applies to torrent protocol.
 	if grab.Protocol != string(plugin.ProtocolTorrent) {
@@ -72,7 +76,7 @@ func (s *Service) handle(ctx context.Context, e events.Event) {
 
 	criteria, err := s.indexerSvc.GetSeedCriteria(ctx, *grab.IndexerID)
 	if err != nil {
-		s.logger.Debug("seedenforcer: could not load indexer seed criteria",
+		s.logger.DebugContext(ctx, "seedenforcer: could not load indexer seed criteria",
 			"indexer_id", *grab.IndexerID, "error", err)
 		return
 	}
@@ -84,21 +88,21 @@ func (s *Service) handle(ctx context.Context, e events.Event) {
 
 	client, err := s.dlSvc.ClientFor(ctx, *grab.DownloadClientID)
 	if err != nil {
-		s.logger.Warn("seedenforcer: could not get download client",
+		s.logger.WarnContext(ctx, "seedenforcer: could not get download client",
 			"client_id", *grab.DownloadClientID, "error", err)
 		return
 	}
 
 	limiter, ok := client.(plugin.SeedLimiter)
 	if !ok {
-		s.logger.Debug("seedenforcer: download client does not support seed limits",
+		s.logger.DebugContext(ctx, "seedenforcer: download client does not support seed limits",
 			"client_id", *grab.DownloadClientID)
 		return
 	}
 
 	seedTimeSecs := criteria.SeedTimeMinutes * 60
 	if err := limiter.SetSeedLimits(ctx, *grab.ClientItemID, criteria.SeedRatio, seedTimeSecs); err != nil {
-		s.logger.Warn("seedenforcer: SetSeedLimits failed",
+		s.logger.WarnContext(ctx, "seedenforcer: SetSeedLimits failed",
 			"client_item_id", *grab.ClientItemID,
 			"ratio", criteria.SeedRatio,
 			"time_minutes", criteria.SeedTimeMinutes,
@@ -107,8 +111,8 @@ func (s *Service) handle(ctx context.Context, e events.Event) {
 		return
 	}
 
-	s.logger.Info("seedenforcer: seed limits applied",
-		"client_item_id", *grab.ClientItemID,
+	s.logger.InfoContext(ctx, "seedenforcer: seed limits applied",
+		"release", grab.ReleaseTitle,
 		"ratio", criteria.SeedRatio,
 		"time_minutes", criteria.SeedTimeMinutes,
 	)

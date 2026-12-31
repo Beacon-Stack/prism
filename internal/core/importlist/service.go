@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/autosearch"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	"github.com/beacon-stack/prism/internal/core/movie"
@@ -163,6 +164,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Config, error)
 	if err != nil {
 		return Config{}, fmt.Errorf("creating import list config: %w", err)
 	}
+	s.logger.InfoContext(ctx, "import list created", "import_list", row.Name, "import_list_id", row.ID, "kind", row.Kind, "enabled", row.Enabled)
 	return rowToConfig(row), nil
 }
 
@@ -223,6 +225,8 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Con
 	if err != nil {
 		return Config{}, fmt.Errorf("updating import list config %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "import list changed", "import_list", row.Name, "import_list_id", id, "kind", row.Kind, "enabled", row.Enabled,
+		"monitor", row.Monitor, "search_on_add", row.SearchOnAdd, "settings_changed", existing.Settings != row.Settings)
 	return rowToConfig(row), nil
 }
 
@@ -231,6 +235,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteImportListConfig(ctx, id); err != nil {
 		return fmt.Errorf("deleting import list config %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "import list deleted", "import_list_id", id)
 	return nil
 }
 
@@ -245,7 +250,9 @@ func (s *Service) Test(ctx context.Context, id string) error {
 		return fmt.Errorf("instantiating import list plugin: %w", err)
 	}
 	s.injectClients(pl)
-	return pl.Test(ctx)
+	err = pl.Test(ctx)
+	applog.Tested(ctx, s.logger, "import list", id, err, "import_list", cfg.Name)
+	return err
 }
 
 // Preview
@@ -305,6 +312,7 @@ func (s *Service) CreateExclusion(ctx context.Context, tmdbID int, title string,
 		}
 		return Exclusion{}, fmt.Errorf("creating import exclusion: %w", err)
 	}
+	s.logger.InfoContext(ctx, "movie excluded from import lists", "title", title, "year", year, "tmdb_id", tmdbID)
 	return rowToExclusion(row), nil
 }
 
@@ -326,6 +334,7 @@ func (s *Service) DeleteExclusion(ctx context.Context, id string) error {
 	if err := s.q.DeleteImportExclusion(ctx, id); err != nil {
 		return fmt.Errorf("deleting import exclusion %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "import exclusion removed", "exclusion_id", id)
 	return nil
 }
 
@@ -354,6 +363,8 @@ func (s *Service) SyncOne(ctx context.Context, id string) SyncResult {
 
 func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 	result := SyncResult{Errors: []string{}}
+	// What each list came to is said in one line; each movie is at DEBUG.
+	ctx = applog.Bulk(applog.Trigger(ctx, "import_list"))
 
 	// Load enabled lists (or a specific one).
 	var lists []dbgen.ImportListConfig
@@ -417,11 +428,7 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 			continue
 		}
 
-		s.logger.Info("import list fetched",
-			slog.String("list", cfg.Name),
-			slog.String("kind", cfg.Kind),
-			slog.Int("items", len(items)),
-		)
+		addedBefore, errorsBefore, skippedBefore := result.MoviesAdded, len(result.Errors), result.MoviesSkipped
 
 		for _, item := range items {
 			if item.TMDbID == 0 {
@@ -466,13 +473,14 @@ func (s *Service) doSync(ctx context.Context, onlyID *string) SyncResult {
 				searchQueue = append(searchQueue, m.ID)
 			}
 		}
+		s.logger.InfoContext(ctx, "import list synced", "import_list", cfg.Name, "import_list_id", cfg.ID, "items", len(items),
+			"added", result.MoviesAdded-addedBefore, "skipped", result.MoviesSkipped-skippedBefore, "failed", len(result.Errors)-errorsBefore,
+			"duration_ms", time.Since(start).Milliseconds())
 	}
 
 	// Batch search newly added movies using existing bulk infrastructure.
 	if len(searchQueue) > 0 && s.autoSvc != nil {
-		s.logger.Info("import list search-on-add",
-			slog.Int("movies", len(searchQueue)),
-		)
+		s.logger.InfoContext(ctx, "searching for movies added by import lists", "movies", len(searchQueue))
 		go s.autoSvc.SearchMovies(context.WithoutCancel(ctx), searchQueue)
 	}
 

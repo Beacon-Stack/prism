@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/safedialer"
 )
 
@@ -69,7 +70,7 @@ type PlexPinStatus struct {
 func plexHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout:   15 * time.Second,
-		Transport: safedialer.Transport(),
+		Transport: applog.Outbound("api", safedialer.Transport()),
 	}
 }
 

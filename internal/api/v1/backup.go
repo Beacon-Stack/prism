@@ -59,7 +59,9 @@ func BackupHandler(db *sql.DB, logger *slog.Logger) http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		if _, err := io.Copy(w, f); err != nil {
 			logger.WarnContext(r.Context(), "backup: error streaming response", slog.Any("error", err))
+			return
 		}
+		logger.InfoContext(r.Context(), "database backup downloaded", "file", filename)
 	}
 }
 
@@ -107,6 +109,7 @@ func RestoreHandler(dbPath string, logger *slog.Logger) http.HandlerFunc {
 			return
 		}
 
+		logger.InfoContext(r.Context(), "database restored from an upload; it is read at the next start", "path", dbPath)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"message":"Database restored. Restart Prism to load the restored database."}`))

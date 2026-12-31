@@ -166,6 +166,7 @@ func RegisterSystemRoutes(api huma.API, startTime time.Time, dbType, dbPath, con
 				client.CountIn(tmdbMetrics)
 				movieSvc.SetMetadataProvider(client)
 			}
+			logger.InfoContext(ctx, "TMDB key changed", "config_file", writePath)
 		}
 
 		return &updateConfigOutput{Body: &updateConfigResult{

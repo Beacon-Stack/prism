@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -77,7 +78,7 @@ func (s *Service) SetSubtitles(c *subtitles.Client) { s.subs = c }
 // file subtitled. The release name comes from the grab when there is
 // one, otherwise from the source file's name: it is what subtitles are
 // matched on.
-func (s *Service) requestSubtitles(mov dbgen.Movie, grab dbgen.GrabHistory, fileID, destPath, srcPath string) {
+func (s *Service) requestSubtitles(ctx context.Context, mov dbgen.Movie, grab dbgen.GrabHistory, fileID, destPath, srcPath string) {
 	if s.subs == nil {
 		return
 	}
@@ -95,7 +96,7 @@ func (s *Service) requestSubtitles(mov dbgen.Movie, grab dbgen.GrabHistory, file
 	if mov.ImdbID != nil {
 		v.IMDBID = *mov.ImdbID
 	}
-	s.subs.Imported(v)
+	s.subs.Imported(ctx, v)
 }
 
 // NewService creates a new Service.
@@ -118,26 +119,22 @@ func (s *Service) Subscribe() {
 		if s.dh != nil {
 			dhs, err := s.dh.Get(ctx)
 			if err != nil {
-				s.logger.Warn("import: failed to load download handling settings, skipping import", "error", err)
+				s.logger.ErrorContext(ctx, "import skipped: could not load download handling settings", "error", err)
 				return
 			}
 			if !dhs.EnableCompleted {
-				s.logger.Debug("import: completed download handling disabled, skipping")
+				s.logger.InfoContext(ctx, "import skipped: completed download handling is off", "movie_id", e.MovieID)
 				return
 			}
 		}
 		grabID, _ := e.Data["grab_id"].(string)
 		contentPath, _ := e.Data["content_path"].(string)
 		if grabID == "" {
-			s.logger.Warn("import: TypeDownloadDone event missing grab_id")
+			s.logger.WarnContext(ctx, "import: TypeDownloadDone event missing grab_id")
 			return
 		}
+		ctx = beaconlog.With(ctx, "grab_id", grabID, "movie_id", e.MovieID)
 		if err := s.importFile(ctx, grabID, contentPath); err != nil {
-			s.logger.Error("import failed",
-				"grab_id", grabID,
-				"content_path", contentPath,
-				"error", err,
-			)
 			if s.bus != nil {
 				// Best-effort: look up the movie title for the
 				// activity log row. Without it, the Activity page
@@ -176,7 +173,7 @@ func (s *Service) Subscribe() {
 // are zero-valued (importer derives what it can from filename when
 // the grab is empty).
 func (s *Service) ImportFromHaulRecord(ctx context.Context, movieID, contentPath string) error {
-	s.logger.Info("import started (from Haul record)", "movie_id", movieID, "content_path", contentPath)
+	ctx = beaconlog.With(ctx, "movie_id", movieID)
 
 	// Synthesize a minimal grab. No grab_history row is created —
 	// this import is orthogonal to the grab pipeline. The
@@ -186,6 +183,7 @@ func (s *Service) ImportFromHaulRecord(ctx context.Context, movieID, contentPath
 	grab := dbgen.GrabHistory{MovieID: movieID}
 	start := time.Now()
 	err := s.runImport(ctx, grab, contentPath, "")
+	s.logFailure(ctx, "", contentPath, err)
 	s.imports.Done(start, instrument.Outcome(ctx, err))
 	return err
 }
@@ -194,14 +192,26 @@ func (s *Service) ImportFromHaulRecord(ctx context.Context, movieID, contentPath
 func (s *Service) importFile(ctx context.Context, grabID, contentPath string) (err error) {
 	start := time.Now()
 	defer func() { s.imports.Done(start, instrument.Outcome(ctx, err)) }()
-	s.logger.Info("import started", "grab_id", grabID, "content_path", contentPath)
-
 	// Load context from DB
 	grab, err := s.q.GetGrabByID(ctx, grabID)
 	if err != nil {
-		return fmt.Errorf("loading grab %q: %w", grabID, err)
+		err = fmt.Errorf("loading grab %q: %w", grabID, err)
+		s.logFailure(ctx, "", contentPath, err)
+		return err
 	}
-	return s.runImport(ctx, grab, contentPath, grabID)
+	ctx = beaconlog.With(ctx, "movie_id", grab.MovieID)
+	err = s.runImport(ctx, grab, contentPath, grabID)
+	s.logFailure(ctx, grab.ReleaseTitle, contentPath, err)
+	return err
+}
+
+// logFailure logs an import that failed. Nothing tries it again, so it
+// needs a person.
+func (s *Service) logFailure(ctx context.Context, release, contentPath string, err error) {
+	if err == nil {
+		return
+	}
+	s.logger.ErrorContext(ctx, "import failed", "release", release, "source", contentPath, "error", err)
 }
 
 // runImport is the post-grab-loaded portion of importFile. Extracted
@@ -215,13 +225,16 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 		return fmt.Errorf("loading movie %q: %w", grab.MovieID, err)
 	}
 
+	began := time.Now()
+	s.logger.InfoContext(ctx, "import started", "title", mov.Title, "year", mov.Year, "release", grab.ReleaseTitle, "source", contentPath)
+
 	lib, err := s.q.GetLibrary(ctx, mov.LibraryID)
 	if err != nil {
 		return fmt.Errorf("loading library %q: %w", mov.LibraryID, err)
 	}
 
 	// Resolve source file
-	srcPath, err := resolveSourceFile(contentPath)
+	srcPath, err := s.resolveSourceFile(ctx, contentPath)
 	if err != nil {
 		return fmt.Errorf("resolving source file from %q: %w", contentPath, err)
 	}
@@ -272,7 +285,8 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 	}
 
 	// Transfer the file (hardlink preferred, copy+delete as fallback)
-	if err := transferFile(srcPath, destPath); err != nil {
+	how, err := transferFile(srcPath, destPath)
+	if err != nil {
 		return fmt.Errorf("transferring file %q → %q: %w", srcPath, destPath, err)
 	}
 
@@ -280,7 +294,7 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 	if mm.ImportExtraFiles && len(mm.ExtraFileExtensions) > 0 {
 		srcDir := filepath.Dir(srcPath)
 		destDir := filepath.Dir(destPath)
-		copyExtraFiles(s.logger, srcDir, destDir, mm.ExtraFileExtensions)
+		copyExtraFiles(ctx, s.logger, srcDir, destDir, mm.ExtraFileExtensions)
 	}
 
 	// Persist movie_file record + update movie status (atomic)
@@ -302,6 +316,8 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 	if grabID != "" {
 		fileGrabID = &grabID
 	}
+
+	previous := s.bestQuality(ctx, grab.MovieID)
 
 	dbOps := func(dbq dbgen.Querier) error {
 		if _, err := dbq.CreateMovieFile(ctx, dbgen.CreateMovieFileParams{
@@ -350,15 +366,15 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 		}
 	}
 
-	s.requestSubtitles(mov, grab, fileID, destPath, srcPath)
+	s.requestSubtitles(ctx, mov, grab, fileID, destPath, srcPath)
 
 	// Trigger mediainfo scan (fire-and-forget)
 	if s.mediaSvc != nil && s.mediaSvc.Available() {
 		go func() {
-			scanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			scanCtx, cancel := context.WithTimeout(beaconlog.Detach(ctx), 5*time.Minute)
 			defer cancel()
 			if scanErr := s.mediaSvc.ScanFile(scanCtx, fileID, destPath); scanErr != nil {
-				s.logger.Debug("mediainfo scan failed", "file_id", fileID, "error", scanErr)
+				s.logger.WarnContext(scanCtx, "ffprobe could not read an imported file", "path", destPath, "error", scanErr)
 			}
 		}()
 	}
@@ -383,11 +399,33 @@ func (s *Service) runImport(ctx context.Context, grab dbgen.GrabHistory, content
 		},
 	})
 
-	s.logger.Info("import complete",
-		"movie_id", grab.MovieID,
-		"dest_path", destPath,
-	)
+	args := []any{"title", mov.Title, "source", srcPath, "destination", destPath, "how", how, "size", info.Size(), "quality", q.Name}
+	msg := "import finished"
+	if previous != nil {
+		args = append(args, "previous_quality", previous.Name)
+		if q.BetterThan(*previous) {
+			msg = "import finished: upgrade"
+		}
+	}
+	s.logger.InfoContext(ctx, msg, append(args, "duration_ms", time.Since(began).Milliseconds())...)
 	return nil
+}
+
+// bestQuality is the best quality among the files a movie has, or nil
+// when it has none.
+func (s *Service) bestQuality(ctx context.Context, movieID string) *plugin.Quality {
+	files, err := s.q.ListMovieFiles(ctx, movieID)
+	if err != nil {
+		return nil
+	}
+	var best *plugin.Quality
+	for _, f := range files {
+		var q plugin.Quality
+		if json.Unmarshal([]byte(f.QualityJson), &q) == nil && (best == nil || q.BetterThan(*best)) {
+			best = &q
+		}
+	}
+	return best
 }
 
 // validateContentPath delegates to the shared pathutil package.
@@ -396,7 +434,7 @@ var validateContentPath = pathutil.ValidateContentPath
 // resolveSourceFile returns the path to the video file to import.
 // If contentPath is a regular file, it is returned directly.
 // If it is a directory, the largest video file inside it is returned.
-func resolveSourceFile(contentPath string) (string, error) {
+func (s *Service) resolveSourceFile(ctx context.Context, contentPath string) (string, error) {
 	if err := validateContentPath(contentPath); err != nil {
 		return "", err
 	}
@@ -425,12 +463,14 @@ func resolveSourceFile(contentPath string) (string, error) {
 			return werr
 		}
 		if !videoExtensions[filepath.Ext(path)] {
+			s.logger.DebugContext(ctx, "import: file passed over, not a video", "path", path)
 			return nil
 		}
 		fi, err := d.Info()
 		if err != nil {
 			return err
 		}
+		s.logger.DebugContext(ctx, "import: video file found", "path", path, "size", fi.Size())
 		candidates = append(candidates, candidate{path: path, size: fi.Size()})
 		return nil
 	})
@@ -444,54 +484,55 @@ func resolveSourceFile(contentPath string) (string, error) {
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].size > candidates[j].size
 	})
+	s.logger.DebugContext(ctx, "import: largest video file chosen", "path", candidates[0].path, "candidates", len(candidates))
 	return candidates[0].path, nil
 }
 
-// transferFile copies src to dst.
+// transferFile copies src to dst and says how: "hardlink" or "copy".
 // It tries os.Link first (same filesystem, no data copy); on failure it falls
 // back to a full io.Copy. The source file is intentionally NOT deleted — the
 // download client's seed lifecycle (seed ratio/time limits, "Remove Completed
 // Downloads") is responsible for cleanup. Deleting the source here would break
 // active torrent seeds in cross-volume (e.g. Docker) setups where hardlink
 // fails and copy is used instead.
-func transferFile(src, dst string) error {
+func transferFile(src, dst string) (how string, err error) {
 	if err := os.Link(src, dst); err == nil {
-		return nil
+		return "hardlink", nil
 	}
 	// Fallback: copy only (no source deletion).
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
 
 	out, err := os.Create(dst)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
 		os.Remove(dst)
-		return err
+		return "", err
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()
 		os.Remove(dst)
-		return err
+		return "", err
 	}
 	if err := out.Close(); err != nil {
 		os.Remove(dst)
-		return err
+		return "", err
 	}
 
-	return nil
+	return "copy", nil
 }
 
 // copyExtraFiles walks srcDir and hardlinks (or copies) any file whose
 // extension matches one of exts into destDir. Errors are logged but do not
 // abort the import.
-func copyExtraFiles(logger *slog.Logger, srcDir, destDir string, exts []string) {
+func copyExtraFiles(ctx context.Context, logger *slog.Logger, srcDir, destDir string, exts []string) {
 	extSet := make(map[string]bool, len(exts))
 	for _, e := range exts {
 		e = strings.TrimSpace(e)
@@ -503,7 +544,7 @@ func copyExtraFiles(logger *slog.Logger, srcDir, destDir string, exts []string) 
 
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
-		logger.Warn("extra files: cannot read source dir", "dir", srcDir, "error", err)
+		logger.WarnContext(ctx, "extra files: cannot read source dir", "dir", srcDir, "error", err)
 		return
 	}
 
@@ -517,8 +558,8 @@ func copyExtraFiles(logger *slog.Logger, srcDir, destDir string, exts []string) 
 		}
 		src := filepath.Join(srcDir, name)
 		dst := filepath.Join(destDir, name)
-		if err := transferFile(src, dst); err != nil {
-			logger.Warn("extra files: transfer failed", "src", src, "dst", dst, "error", err)
+		if _, err := transferFile(src, dst); err != nil {
+			logger.WarnContext(ctx, "extra files: transfer failed", "src", src, "dst", dst, "error", err)
 		}
 	}
 }

@@ -5,7 +5,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
+
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
+	"github.com/beacon-stack/prism/internal/applog"
 )
 
 // Job describes a recurring background task.
@@ -61,8 +66,19 @@ func (s *Scheduler) RunNow(ctx context.Context, name string) error {
 	return fmt.Errorf("task %q not found", name)
 }
 
-// run does one run of a job.
+// run does one run of a job. Every line logged with the job's context
+// carries the task's name and an id for this run.
 func (s *Scheduler) run(ctx context.Context, j Job) {
+	ctx = beaconlog.With(ctx, "task", j.Name, "run_id", applog.NewID())
+	s.logger.DebugContext(ctx, "task started")
+	defer func() {
+		// A panic ends the process, as it would without this; it is
+		// logged first so that the log says which task it was.
+		if p := recover(); p != nil {
+			s.logger.ErrorContext(ctx, "task panicked", "error", fmt.Sprint(p), "stack", string(debug.Stack()))
+			panic(p)
+		}
+	}()
 	finished := s.metrics.started(j.Name)
 	finished(j.Fn(ctx))
 }
@@ -75,7 +91,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 		go func() {
 			ticker := time.NewTicker(j.Interval)
 			defer ticker.Stop()
-			s.logger.Info("scheduler job registered", "job", j.Name, "interval", j.Interval)
+			s.logger.Debug("scheduler job registered", "task", j.Name, "interval", j.Interval)
 			for {
 				select {
 				case <-ctx.Done():

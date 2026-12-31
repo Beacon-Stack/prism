@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/safedialer"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -65,7 +66,7 @@ type Client struct {
 func New(cfg Config) *Client {
 	return &Client{
 		cfg:    cfg,
-		http:   &http.Client{Timeout: 30 * time.Second, Transport: safedialer.LANTransport()},
+		http:   &http.Client{Timeout: 30 * time.Second, Transport: applog.Outbound("downloader", safedialer.LANTransport())},
 		rpcURL: strings.TrimRight(cfg.URL, "/") + "/transmission/rpc",
 	}
 }
@@ -297,7 +298,7 @@ func (e errMagnetRedirect) Error() string { return "magnet redirect: " + e.magne
 
 func (c *Client) fetchTorrentFile(ctx context.Context, torrentURL string) ([]byte, error) {
 	client := &http.Client{
-		Transport: safedialer.LANTransport(),
+		Transport: applog.Outbound("downloader", safedialer.LANTransport()),
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 			if strings.HasPrefix(req.URL.String(), "magnet:") {

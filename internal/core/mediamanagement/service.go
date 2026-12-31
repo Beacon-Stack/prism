@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
+
+	"github.com/beacon-stack/prism/internal/applog"
 )
 
 // Settings is the application-level view of the media_management table.
@@ -32,12 +35,16 @@ type Settings struct {
 
 // Service exposes read/write access to the single media_management row.
 type Service struct {
-	q dbgen.Querier
+	q      dbgen.Querier
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new Service backed by the given Querier.
 func NewService(q dbgen.Querier) *Service {
-	return &Service{q: q}
+	return &Service{q: q, logger: applog.Discard()}
 }
 
 // Get returns the current media management settings.
@@ -121,6 +128,7 @@ func (s *Service) Update(ctx context.Context, settings Settings) (Settings, erro
 			}
 		}
 	}
+	before, beforeErr := s.Get(ctx)
 	row, err := s.q.UpdateMediaManagement(ctx, dbgen.UpdateMediaManagementParams{
 		RenameMovies:           settings.RenameMovies,
 		StandardMovieFormat:    settings.StandardMovieFormat,
@@ -135,7 +143,21 @@ func (s *Service) Update(ctx context.Context, settings Settings) (Settings, erro
 	if err != nil {
 		return Settings{}, fmt.Errorf("media_management: update: %w", err)
 	}
-	return fromRow(row), nil
+	after := fromRow(row)
+	if beforeErr == nil {
+		s.logger.InfoContext(ctx, "media management settings changed", applog.Diff(
+			"rename_movies", before.RenameMovies, after.RenameMovies,
+			"standard_movie_format", before.StandardMovieFormat, after.StandardMovieFormat,
+			"movie_folder_format", before.MovieFolderFormat, after.MovieFolderFormat,
+			"colon_replacement", before.ColonReplacement, after.ColonReplacement,
+			"import_extra_files", before.ImportExtraFiles, after.ImportExtraFiles,
+			"extra_file_extensions", before.ExtraFileExtensions, after.ExtraFileExtensions,
+			"unmonitor_deleted_movies", before.UnmonitorDeletedMovies, after.UnmonitorDeletedMovies,
+			"recycle_bin_path", before.RecycleBinPath, after.RecycleBinPath,
+			"recycle_bin_cleanup_days", before.RecycleBinCleanupDays, after.RecycleBinCleanupDays,
+		)...)
+	}
+	return after, nil
 }
 
 // fromRow converts a DB row to a Settings value.

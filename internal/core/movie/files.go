@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	"github.com/beacon-stack/prism/internal/core/edition"
 	"github.com/beacon-stack/prism/internal/core/renamer"
@@ -172,7 +173,9 @@ func (s *Service) DeleteFileWith(ctx context.Context, fileID string, opts Delete
 		err = do(s.q)
 	}
 	if err == nil {
-		s.subs.Removed(fileID, opts.FromDisk)
+		s.subs.Removed(ctx, fileID, opts.FromDisk)
+		s.logger.Log(ctx, applog.ChangeLevel(ctx), "movie file removed", "movie_id", row.MovieID, "path", row.Path,
+			"deleted_from_disk", opts.FromDisk, "held", opts.Hold)
 	}
 	return err
 }
@@ -188,6 +191,7 @@ func (s *Service) EndHold(ctx context.Context, movieID string) (Movie, error) {
 	if err != nil {
 		return Movie{}, fmt.Errorf("ending hold on movie %q: %w", movieID, err)
 	}
+	s.logger.DebugContext(ctx, "movie is not held", "movie_id", movieID, "title", row.Title)
 	return rowToMovie(row)
 }
 
@@ -251,6 +255,7 @@ func (s *Service) RestoreFile(ctx context.Context, f RestoredFile) (string, erro
 	if err != nil {
 		return "", err
 	}
+	s.logger.InfoContext(ctx, "movie file restored", "movie_id", f.MovieID, "path", f.Path)
 	return id, nil
 }
 
@@ -311,9 +316,15 @@ func (s *Service) AttachFile(ctx context.Context, movieID, filePath string, size
 	}
 
 	if s.sqlDB != nil {
-		return db.RunInTx(ctx, s.sqlDB, do)
+		err = db.RunInTx(ctx, s.sqlDB, do)
+	} else {
+		err = do(s.q)
 	}
-	return do(s.q)
+	if err == nil {
+		s.logger.Log(ctx, applog.ChangeLevel(ctx), "file attached to movie", "movie_id", movieID, "path", filePath,
+			"quality", quality.Name, "size", sizeBytes)
+	}
+	return err
 }
 
 // RenameScope says what a rename may change.
@@ -480,7 +491,7 @@ func (s *Service) Rename(ctx context.Context, movieID string, settings RenameSet
 	now := time.Now().UTC().Format(time.RFC3339)
 	var errs []string
 	fail := func(msg string, old, to string, cause error) {
-		s.logger.ErrorContext(ctx, msg, slog.String("old", old), slog.String("new", to), slog.Any("error", cause))
+		s.logger.ErrorContext(ctx, msg, "movie_id", movieID, "title", movie.Title, "from", old, "to", to, "error", cause)
 		errs = append(errs, cause.Error())
 	}
 	// record notes in the database, and tells Morse, that a file is at
@@ -490,7 +501,7 @@ func (s *Service) Rename(ctx context.Context, movieID string, settings RenameSet
 			fail("failed to update movie_files path after rename", from, to, dbErr)
 			return false
 		}
-		s.subs.Moved(from, to)
+		s.subs.Moved(ctx, from, to)
 		// Keep movies.path in sync if it names this file.
 		if movie.Path != nil && *movie.Path == from {
 			if updated, pathErr := s.q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{
@@ -583,6 +594,12 @@ func (s *Service) Rename(ctx context.Context, movieID string, settings RenameSet
 		done = append(done, item)
 	}
 	res.Items = done
+	for _, fm := range res.Folders {
+		s.logger.Log(ctx, applog.ChangeLevel(ctx), "movie folder renamed", "movie_id", movieID, "title", movie.Title, "from", fm.OldPath, "to", fm.NewPath)
+	}
+	for _, item := range res.Items {
+		s.logger.Log(ctx, applog.ChangeLevel(ctx), "movie file renamed", "movie_id", movieID, "title", movie.Title, "from", item.OldPath, "to", item.NewPath)
+	}
 
 	if len(errs) > 0 {
 		return res, fmt.Errorf("rename: %d step(s) failed: %s", len(errs), strings.Join(errs, "; "))

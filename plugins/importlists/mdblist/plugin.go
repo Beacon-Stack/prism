@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/safedialer"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -28,7 +29,7 @@ func init() {
 		return &Plugin{
 			cfg: cfg,
 			http: &http.Client{
-				Transport: safedialer.Transport(),
+				Transport: applog.Outbound("importlist", safedialer.Transport()),
 				Timeout:   30 * time.Second,
 			},
 		}, nil

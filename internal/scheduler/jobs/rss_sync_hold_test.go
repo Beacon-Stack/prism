@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
+	"github.com/beacon-stack/prism/internal/core/autosearch"
 	"github.com/beacon-stack/prism/internal/core/downloader"
 	"github.com/beacon-stack/prism/internal/core/indexer"
 	"github.com/beacon-stack/prism/internal/core/quality"
@@ -86,7 +88,8 @@ func TestRSSSync_SkipsHeldMovie(t *testing.T) {
 		}
 
 		grabbed, err := runRSSSync(ctx, indexer.NewService(q, reg, bus, ratelimit.New()),
-			downloader.NewService(q, reg, bus), quality.NewService(q, bus), q, logger)
+			downloader.NewService(q, reg, bus), quality.NewService(q, bus), q, logger,
+			&rssTally{rejected: map[autosearch.SkipReason]int{}, failures: applog.NewFailures(logger)})
 		if err != nil {
 			t.Fatal(err)
 		}

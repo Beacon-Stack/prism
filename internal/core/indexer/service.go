@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 	"github.com/beacon-stack/prism/internal/events"
@@ -107,6 +110,9 @@ type Service struct {
 	healthSaveMu sync.Mutex
 
 	metrics *searchMetrics // nil until Instrument (metrics.go)
+
+	logger   *slog.Logger
+	failures *applog.Failures // by indexer ID
 }
 
 // NewService creates a new Service.
@@ -117,7 +123,34 @@ func NewService(q dbgen.Querier, reg *registry.Registry, bus *events.Bus, rl *ra
 		bus: bus,
 		rl:  rl,
 		sem: make(chan struct{}, maxConcurrentIndexerSearches),
+
+		logger:   applog.Discard(),
+		failures: applog.NewFailures(applog.Discard()),
 	}
+}
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) {
+	s.logger = logger
+	s.failures = applog.NewFailures(logger)
+}
+
+// answered records how a request to an indexer went, for the log. A
+// request the caller gave up on says nothing about the indexer.
+func (s *Service) answered(ctx context.Context, cfg Config, doing string, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err == nil {
+		s.failures.OK(ctx, cfg.ID, "indexer answers again", "indexer", cfg.Name, "indexer_id", cfg.ID)
+		return
+	}
+	cause := any(err)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errSearchTimedOut) {
+		cause = "timed out"
+	}
+	s.failures.Failed(ctx, cfg.ID, applog.Refused(err), "indexer failed",
+		"indexer", cfg.Name, "indexer_id", cfg.ID, "doing", doing, "error", cause)
 }
 
 // cachedIndexer returns a cached or freshly-created indexer for the given config.
@@ -173,6 +206,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Config, error)
 	if err != nil {
 		return Config{}, fmt.Errorf("inserting indexer config: %w", err)
 	}
+	s.logger.InfoContext(ctx, "indexer created", "indexer", row.Name, "indexer_id", row.ID, "kind", row.Kind, "enabled", row.Enabled)
 
 	return rowToConfig(row)
 }
@@ -252,12 +286,15 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Con
 		return Config{}, fmt.Errorf("updating indexer %q: %w", id, err)
 	}
 	s.evictIndexer(id)
+	s.logger.InfoContext(ctx, "indexer changed", "indexer", row.Name, "indexer_id", id, "kind", row.Kind, "enabled", row.Enabled,
+		"priority", row.Priority, "min_seeders", row.MinSeeders, "settings_changed", existing.Settings != row.Settings)
 	return rowToConfig(row)
 }
 
 // Delete removes an indexer config. Returns ErrNotFound if absent.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	if _, err := s.q.GetIndexerConfig(ctx, id); err != nil {
+	existing, err := s.q.GetIndexerConfig(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -268,11 +305,19 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 	s.rl.Remove(id)
 	s.evictIndexer(id)
+	s.logger.InfoContext(ctx, "indexer deleted", "indexer", existing.Name, "indexer_id", id)
 	return nil
 }
 
-// Test instantiates the indexer plugin and verifies connectivity.
+// Test checks the indexer because a person asked, and logs the answer.
 func (s *Service) Test(ctx context.Context, id string) error {
+	err := s.Ping(ctx, id)
+	applog.Tested(ctx, s.logger, "indexer", id, err)
+	return err
+}
+
+// Ping instantiates the indexer plugin and verifies connectivity.
+func (s *Service) Ping(ctx context.Context, id string) error {
 	cfg, err := s.Get(ctx, id)
 	if err != nil {
 		return err
@@ -315,8 +360,10 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 		indexerName string
 		releases    []plugin.Release
 		err         error
+		took        time.Duration
 	}
 
+	began := time.Now()
 	resultsCh := make(chan indexerResult, len(rows))
 	var wg sync.WaitGroup
 
@@ -345,13 +392,16 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 			defer cancel()
 			idx, err := s.cachedIndexer(cfg.Kind, cfg.ID, cfg.Settings)
 			if err != nil {
+				s.answered(ctx, cfg, "recent releases", err)
 				resultsCh <- indexerResult{indexerID: cfg.ID, indexerName: cfg.Name, err: err}
 				return
 			}
 			start := time.Now()
 			releases, err := idx.GetRecent(sctx)
 			s.metrics.done(ctx, start, cfg.ID, "recent", len(releases), err)
+			s.answered(ctx, cfg, "recent releases", err)
 			resultsCh <- indexerResult{
+				took:        time.Since(start),
 				indexerID:   cfg.ID,
 				indexerName: cfg.Name,
 				releases:    releases,
@@ -365,8 +415,10 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 
 	var allResults []SearchResult
 	var errs []error
+	var answers []string
 
 	for res := range resultsCh {
+		answers = append(answers, answerText(res.indexerName, len(res.releases), res.took, res.err))
 		if res.err != nil {
 			errs = append(errs, fmt.Errorf("indexer %q: %w", res.indexerName, res.err))
 			continue
@@ -412,6 +464,11 @@ func (s *Service) GetRecent(ctx context.Context) ([]SearchResult, error) {
 	// Same dedup pass as Search — collapse cross-indexer duplicates by info_hash.
 	allResults = dedupeByInfoHash(allResults)
 
+	// Every 15 minutes, and nearly always the same: the task says at INFO
+	// what came of it when something did.
+	s.logger.DebugContext(ctx, "read recent releases", "indexers", answers, "results", len(allResults),
+		"duration_ms", time.Since(began).Milliseconds())
+
 	var combinedErr error
 	if len(errs) > 0 {
 		msgs := make([]string, len(errs))
@@ -454,6 +511,16 @@ func (s *Service) Grab(ctx context.Context, movieID, indexerID string, r plugin.
 		return dbgen.GrabHistory{}, fmt.Errorf("recording grab history: %w", err)
 	}
 
+	ctx = beaconlog.With(ctx, "grab_id", row.ID, "movie_id", movieID)
+	client := ""
+	if downloadClientID != "" {
+		if dc, dcErr := s.q.GetDownloadClientConfig(ctx, downloadClientID); dcErr == nil {
+			client = dc.Name
+		}
+	}
+	s.logger.InfoContext(ctx, "release grabbed", "release", r.Title, "indexer", r.Indexer, "quality", r.Quality.Name,
+		"size", r.Size, "download_client", client, "client_item_id", clientItemID)
+
 	if s.bus != nil {
 		// release_title and indexer are the keys the activity classifier
 		// reads (internal/core/activity/service.go); without them the
@@ -481,17 +548,25 @@ func (s *Service) GrabByClientItemID(ctx context.Context, clientItemID string) (
 // MarkGrabFailed closes a grab as failed, which frees its movie for
 // another grab. The bytes downloaded so far are kept.
 func (s *Service) MarkGrabFailed(ctx context.Context, grab dbgen.GrabHistory) error {
-	return s.q.UpdateGrabStatus(ctx, dbgen.UpdateGrabStatusParams{
+	err := s.q.UpdateGrabStatus(ctx, dbgen.UpdateGrabStatusParams{
 		ID: grab.ID, DownloadStatus: "failed", DownloadedBytes: grab.DownloadedBytes,
 	})
+	if err == nil {
+		s.logger.InfoContext(ctx, "grab closed as failed", "grab_id", grab.ID, "movie_id", grab.MovieID, "release", grab.ReleaseTitle)
+	}
+	return err
 }
 
 // RestoreGrab puts back the status grab had when it was read, undoing
 // MarkGrabFailed.
 func (s *Service) RestoreGrab(ctx context.Context, grab dbgen.GrabHistory) error {
-	return s.q.UpdateGrabStatus(ctx, dbgen.UpdateGrabStatusParams{
+	err := s.q.UpdateGrabStatus(ctx, dbgen.UpdateGrabStatusParams{
 		ID: grab.ID, DownloadStatus: grab.DownloadStatus, DownloadedBytes: grab.DownloadedBytes,
 	})
+	if err == nil {
+		s.logger.InfoContext(ctx, "grab reopened", "grab_id", grab.ID, "movie_id", grab.MovieID, "release", grab.ReleaseTitle, "status", grab.DownloadStatus)
+	}
+	return err
 }
 
 // GrabHistory returns the grab history for a movie, newest first.
@@ -544,6 +619,21 @@ func (s *Service) ListHistory(ctx context.Context, limit int, status, protocol s
 		})
 	default:
 		return s.q.ListGrabHistory(ctx, int64(limit))
+	}
+}
+
+// answerText is one indexer's part of a search line: "Name: 12 in 1.2s".
+func answerText(name string, results int, took time.Duration, err error) string {
+	took = took.Round(10 * time.Millisecond)
+	switch {
+	case err == nil:
+		return fmt.Sprintf("%s: %d in %s", name, results, took)
+	case errors.Is(err, errSearchTimedOut), errors.Is(err, context.DeadlineExceeded):
+		return fmt.Sprintf("%s: timed out after %s", name, took)
+	case errors.Is(err, context.Canceled):
+		return name + ": cancelled"
+	default:
+		return fmt.Sprintf("%s: failed after %s", name, took)
 	}
 }
 

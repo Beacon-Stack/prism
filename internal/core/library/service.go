@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	"github.com/beacon-stack/prism/internal/core/subtitles"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -77,6 +80,15 @@ type Service struct {
 	attach FileAttacher      // nil: scans don't pick up new files
 	forget FileForgetter     // nil: scans keep the records of files that are gone
 	subs   *subtitles.Client // nil-able; tells Morse when a file turns up at a new path
+
+	logger   *slog.Logger
+	failures *applog.Failures // by library ID
+}
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) {
+	s.logger = logger
+	s.failures = applog.NewFailures(logger)
 }
 
 // SetSubtitles makes the service tell the subtitle service when a
@@ -101,7 +113,7 @@ func (s *Service) SetFileForgetter(fn FileForgetter) {
 // NewService creates a new Service backed by the given querier, event bus, and
 // optional TMDB searcher (pass nil to disable background candidate matching).
 func NewService(q dbgen.Querier, bus *events.Bus, meta tmdbSearcher) *Service {
-	return &Service{q: q, bus: bus, meta: meta}
+	return &Service{q: q, bus: bus, meta: meta, logger: applog.Discard(), failures: applog.NewFailures(applog.Discard())}
 }
 
 // Create inserts a new library and returns the persisted domain type.
@@ -126,6 +138,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Library, error
 	if err != nil {
 		return Library{}, fmt.Errorf("inserting library: %w", err)
 	}
+	s.logger.InfoContext(ctx, "library created", "library", row.Name, "library_id", row.ID, "path", row.RootPath)
 
 	return rowToLibrary(row)
 }
@@ -198,6 +211,11 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Lib
 			return Library{}, fmt.Errorf("moving file paths for library %q: %w", id, err)
 		}
 	}
+	args := []any{"library", row.Name, "library_id", id, "path", row.RootPath, "quality_profile_id", row.DefaultQualityProfileID}
+	if before.RootPath != row.RootPath {
+		args = append(args, "previous_path", before.RootPath)
+	}
+	s.logger.InfoContext(ctx, "library changed", args...)
 
 	return rowToLibrary(row)
 }
@@ -205,7 +223,8 @@ func (s *Service) Update(ctx context.Context, id string, req UpdateRequest) (Lib
 // Delete removes a library by ID.
 // Returns ErrNotFound if the library does not exist.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	if _, err := s.q.GetLibrary(ctx, id); err != nil {
+	existing, err := s.q.GetLibrary(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -215,6 +234,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteLibrary(ctx, id); err != nil {
 		return fmt.Errorf("deleting library %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "library deleted", "library", existing.Name, "library_id", id, "path", existing.RootPath)
 	return nil
 }
 
@@ -348,7 +368,7 @@ func (s *Service) ScanDisk(ctx context.Context, libraryID string) ([]DiskFile, e
 
 	// Trigger background TMDB matching for unmatched candidates.
 	if s.meta != nil {
-		go s.matchCandidates(context.Background(), libraryID)
+		go s.matchCandidates(beaconlog.Detach(ctx), libraryID)
 	}
 
 	return files, nil
@@ -358,9 +378,17 @@ func (s *Service) ScanDisk(ctx context.Context, libraryID string) ([]DiskFile, e
 // stores the result. It runs entirely in the background and is nil-safe.
 func (s *Service) matchCandidates(ctx context.Context, libraryID string) {
 	unmatched, err := s.q.ListUnmatchedLibraryFileCandidates(ctx, libraryID)
-	if err != nil || len(unmatched) == 0 {
+	if err != nil {
+		s.logger.ErrorContext(ctx, "could not read the files waiting for a match", "library_id", libraryID, "error", err)
 		return
 	}
+	if len(unmatched) == 0 {
+		return
+	}
+	matched := 0
+	defer func() {
+		s.logger.DebugContext(ctx, "looked untracked files up in TMDB", "library_id", libraryID, "files", len(unmatched), "matched", matched)
+	}()
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, c := range unmatched {
 		results, err := s.meta.SearchMovies(ctx, c.ParsedTitle, int(c.ParsedYear))
@@ -371,6 +399,7 @@ func (s *Service) matchCandidates(ctx context.Context, libraryID string) {
 		if best == nil {
 			continue
 		}
+		matched++
 		_ = s.q.SetLibraryFileCandidateMatch(ctx, dbgen.SetLibraryFileCandidateMatchParams{
 			TmdbID:            int64(best.ID),
 			TmdbTitle:         best.Title,

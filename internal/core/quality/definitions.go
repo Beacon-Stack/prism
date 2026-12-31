@@ -3,8 +3,11 @@ package quality
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
+
+	"github.com/beacon-stack/prism/internal/applog"
 )
 
 // Definition describes a known quality level and the acceptable file-size
@@ -33,12 +36,16 @@ type DefinitionSizeUpdate struct {
 
 // DefinitionService manages quality definitions.
 type DefinitionService struct {
-	q dbgen.Querier
+	q      dbgen.Querier
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *DefinitionService) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewDefinitionService returns a new DefinitionService backed by the querier.
 func NewDefinitionService(q dbgen.Querier) *DefinitionService {
-	return &DefinitionService{q: q}
+	return &DefinitionService{q: q, logger: applog.Discard()}
 }
 
 // List returns all quality definitions ordered by sort_order.
@@ -67,6 +74,7 @@ func (s *DefinitionService) BulkUpdate(ctx context.Context, updates []Definition
 			return fmt.Errorf("update quality definition %q: %w", u.ID, err)
 		}
 	}
+	s.logger.InfoContext(ctx, "quality size limits changed", "definitions", len(updates))
 	return nil
 }
 

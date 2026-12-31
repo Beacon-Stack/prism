@@ -5,11 +5,14 @@ package downloadhandling
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
+
+	"github.com/beacon-stack/prism/internal/applog"
 )
 
 // Settings is the application-level view of the download_handling table.
@@ -31,12 +34,16 @@ type RemotePathMapping struct {
 // Service exposes read/write access to download handling settings and
 // remote path mapping CRUD.
 type Service struct {
-	q dbgen.Querier
+	q      dbgen.Querier
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new Service backed by the given Querier.
 func NewService(q dbgen.Querier) *Service {
-	return &Service{q: q}
+	return &Service{q: q, logger: applog.Discard()}
 }
 
 // Get returns the current download handling settings.
@@ -59,6 +66,9 @@ func (s *Service) Update(ctx context.Context, settings Settings) (Settings, erro
 	if err != nil {
 		return Settings{}, fmt.Errorf("download_handling: update: %w", err)
 	}
+	s.logger.InfoContext(ctx, "download handling settings changed", "enable_completed", row.EnableCompleted,
+		"check_interval_minutes", row.CheckIntervalMinutes, "redownload_failed", row.RedownloadFailed,
+		"redownload_failed_interactive", row.RedownloadFailedInteractive)
 	return fromRow(row), nil
 }
 
@@ -99,6 +109,7 @@ func (s *Service) CreateRemotePathMapping(ctx context.Context, host, remotePath,
 	if err != nil {
 		return RemotePathMapping{}, fmt.Errorf("download_handling: create remote path mapping: %w", err)
 	}
+	s.logger.InfoContext(ctx, "remote path mapping created", "mapping_id", row.ID, "remote_host", host, "remote_path", remotePath, "local_path", localPath)
 	return mappingFromRow(row), nil
 }
 
@@ -107,6 +118,7 @@ func (s *Service) DeleteRemotePathMapping(ctx context.Context, id string) error 
 	if err := s.q.DeleteRemotePathMapping(ctx, id); err != nil {
 		return fmt.Errorf("download_handling: delete remote path mapping %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "remote path mapping deleted", "mapping_id", id)
 	return nil
 }
 

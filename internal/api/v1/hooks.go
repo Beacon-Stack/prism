@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/beacon-stack/prism/internal/core/library"
@@ -61,14 +62,14 @@ func RegisterHookRoutes(
 			if _, err := libSvc.Get(ctx, req.Body.LibraryID); err != nil {
 				return nil, huma.Error404NotFound(fmt.Sprintf("library %q not found", req.Body.LibraryID))
 			}
-			go libSvc.Scan(context.Background(), req.Body.LibraryID) //nolint:errcheck // fire-and-forget
+			go libSvc.Scan(beaconlog.Detach(ctx), req.Body.LibraryID) //nolint:errcheck // fire-and-forget
 		} else {
 			libs, err := libSvc.List(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("listing libraries: %w", err)
 			}
 			for _, lib := range libs {
-				go libSvc.Scan(context.Background(), lib.ID) //nolint:errcheck // fire-and-forget
+				go libSvc.Scan(beaconlog.Detach(ctx), lib.ID) //nolint:errcheck // fire-and-forget
 			}
 		}
 		return &hookAccepted{Status: http.StatusAccepted}, nil
@@ -86,7 +87,7 @@ func RegisterHookRoutes(
 			if _, err := movieSvc.Get(ctx, req.Body.MovieID); err != nil {
 				return nil, huma.Error404NotFound(fmt.Sprintf("movie %q not found", req.Body.MovieID))
 			}
-			go movieSvc.RefreshMetadata(context.Background(), req.Body.MovieID) //nolint:errcheck // fire-and-forget
+			go movieSvc.RefreshMetadata(beaconlog.Detach(ctx), req.Body.MovieID) //nolint:errcheck // fire-and-forget
 		} else {
 			if err := sched.RunNow(ctx, "refresh_metadata"); err != nil {
 				return nil, fmt.Errorf("triggering refresh job: %w", err)

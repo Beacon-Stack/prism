@@ -24,8 +24,10 @@ import (
 	"sync"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/instrument"
 )
 
@@ -94,7 +96,7 @@ func New(service string, find Finder, httpClient *http.Client, logger *slog.Logg
 		return nil
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: callTimeout}
+		httpClient = &http.Client{Timeout: callTimeout, Transport: applog.Outbound("subtitles", http.DefaultTransport)}
 	}
 	return &Client{service: service, find: find, http: httpClient, logger: logger}
 }
@@ -114,16 +116,16 @@ func (c *Client) Instrument(reg prometheus.Registerer) {
 }
 
 // Imported asks Morse to keep a newly imported file subtitled.
-func (c *Client) Imported(v Video) {
-	c.background("imported", "request subtitles", v.Path, func(ctx context.Context, ep Endpoint) error {
+func (c *Client) Imported(ctx context.Context, v Video) {
+	c.background(ctx, "imported", "request subtitles", v.Path, func(ctx context.Context, ep Endpoint) error {
 		return c.send(ctx, ep, http.MethodPost, "/api/v1/requests", c.requestBody(v), nil)
 	})
 }
 
 // Moved tells Morse a file was renamed, so its subtitles are renamed
 // with it. Call it once the file is at newPath.
-func (c *Client) Moved(oldPath, newPath string) {
-	c.background("moved", "report rename", newPath, func(ctx context.Context, ep Endpoint) error {
+func (c *Client) Moved(ctx context.Context, oldPath, newPath string) {
+	c.background(ctx, "moved", "report rename", newPath, func(ctx context.Context, ep Endpoint) error {
 		err := c.send(ctx, ep, http.MethodPost, "/api/v1/media/moved",
 			map[string]string{"old_path": oldPath, "new_path": newPath}, nil)
 		if isStatus(err, http.StatusNotFound) {
@@ -135,8 +137,8 @@ func (c *Client) Moved(oldPath, newPath string) {
 
 // Removed tells Morse a file is gone. deleteSubtitles also removes the
 // subtitle files Morse downloaded for it; ones it did not write stay.
-func (c *Client) Removed(fileID string, deleteSubtitles bool) {
-	c.background("removed", "report removal", fileID, func(ctx context.Context, ep Endpoint) error {
+func (c *Client) Removed(ctx context.Context, fileID string, deleteSubtitles bool) {
+	c.background(ctx, "removed", "report removal", fileID, func(ctx context.Context, ep Endpoint) error {
 		var tracked []struct {
 			ID string `json:"id"`
 		}
@@ -193,21 +195,22 @@ func (c *Client) requestBody(v Video) map[string]any {
 }
 
 // background runs one call to Morse off the caller's goroutine. kind is
-// its label in the metrics, what and subject its words in the log.
-func (c *Client) background(kind, what, subject string, call func(ctx context.Context, ep Endpoint) error) {
+// its label in the metrics, what and subject its words in the log. The
+// call outlives from and keeps only its log fields.
+func (c *Client) background(from context.Context, kind, what, subject string, call func(ctx context.Context, ep Endpoint) error) {
 	if c == nil {
 		return
 	}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		ctx, cancel := context.WithTimeout(beaconlog.Detach(from), callTimeout)
 		defer cancel()
 		start := time.Now()
 		ep, ok, err := c.endpoint(ctx)
 		if err != nil {
 			c.calls.Done(start, instrument.Outcome(ctx, err), kind)
-			c.logger.Warn("subtitles: could not look Morse up in Pulse", "doing", what, "for", subject, "error", err)
+			c.logger.WarnContext(ctx, "subtitles: could not look Morse up in Pulse", "doing", what, "for", subject, "error", err)
 			return
 		}
 		if !ok {
@@ -216,10 +219,10 @@ func (c *Client) background(kind, what, subject string, call func(ctx context.Co
 		err = call(ctx, ep)
 		c.calls.Done(start, instrument.Outcome(ctx, err), kind)
 		if err != nil {
-			c.logger.Warn("subtitles: Morse call failed", "doing", what, "for", subject, "error", err)
+			c.logger.WarnContext(ctx, "subtitles: Morse call failed", "doing", what, "for", subject, "error", err)
 			return
 		}
-		c.logger.Info("subtitles: told Morse", "did", what, "for", subject)
+		c.logger.InfoContext(ctx, "subtitles: told Morse", "did", what, "for", subject)
 	}()
 }
 

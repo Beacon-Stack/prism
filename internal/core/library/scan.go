@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
+
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/edition"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 )
@@ -40,11 +43,38 @@ const minMovieBytes = 100 * 1024 * 1024
 // Files that belong to no movie in the library are left for the import
 // screen (see ScanDisk). Scan is idempotent.
 func (s *Service) Scan(ctx context.Context, libraryID string) (ScanResult, error) {
-	var res ScanResult
+	start := time.Now()
 	lib, err := s.Get(ctx, libraryID)
 	if err != nil {
+		return ScanResult{}, err
+	}
+	res, err := s.scan(ctx, lib)
+	args := []any{"library", lib.Name, "library_id", lib.ID, "present", res.Present, "relinked", res.Relinked, "attached", res.Attached,
+		"missing", res.Missing, "removed", res.Removed, "duration_ms", time.Since(start).Milliseconds()}
+	if err != nil {
+		s.logger.ErrorContext(ctx, "library scan failed", append(args, "error", err)...)
 		return res, err
 	}
+	s.logger.InfoContext(ctx, "library scanned", args...)
+	return res, nil
+}
+
+// readable logs a library folder that cannot be read, and that it can be
+// again. The scan goes on either way: see the note on untracked files.
+func (s *Service) readable(ctx context.Context, lib Library) {
+	if _, err := os.ReadDir(lib.RootPath); err != nil {
+		s.failures.Failed(ctx, lib.ID, true, "library folder cannot be read", "library", lib.Name, "library_id", lib.ID, "path", lib.RootPath, "error", err)
+		return
+	}
+	s.failures.OK(ctx, lib.ID, "library folder can be read again", "library", lib.Name, "library_id", lib.ID, "path", lib.RootPath)
+}
+
+func (s *Service) scan(ctx context.Context, lib Library) (ScanResult, error) {
+	var res ScanResult
+	libraryID := lib.ID
+	s.readable(ctx, lib)
+	// The changes a scan makes are summed up in one line; each is at DEBUG.
+	ctx = applog.Bulk(applog.Trigger(ctx, "library_scan"))
 	tracked, err := s.q.ListMovieFilesByLibrary(ctx, libraryID)
 	if err != nil {
 		return res, fmt.Errorf("listing movie files for library %q: %w", libraryID, err)
@@ -94,13 +124,15 @@ func (s *Service) Scan(ctx context.Context, libraryID string) (ScanResult, error
 					res.Removed++
 					continue
 				}
+				s.logger.DebugContext(ctx, "file not found, record kept", "movie_id", f.MovieID, "path", f.Path)
 				lostFile[f.MovieID] = true
 				continue
 			}
 			if err := s.q.UpdateMovieFilePath(ctx, dbgen.UpdateMovieFilePathParams{Path: moved, ID: f.ID}); err != nil {
 				return res, fmt.Errorf("correcting path of %q: %w", f.Path, err)
 			}
-			s.subs.Moved(f.Path, moved)
+			s.subs.Moved(ctx, f.Path, moved)
+			s.logger.DebugContext(ctx, "file found at a new path", "movie_id", f.MovieID, "from", f.Path, "to", moved)
 			_, _ = s.q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{Path: &moved, UpdatedAt: now, ID: f.MovieID})
 			_ = s.q.DeleteLibraryFileCandidate(ctx, dbgen.DeleteLibraryFileCandidateParams{LibraryID: libraryID, FilePath: moved})
 			taken[moved] = true
@@ -144,7 +176,7 @@ func (s *Service) Scan(ctx context.Context, libraryID string) (ScanResult, error
 
 	// Trigger background TMDB matching for any unmatched candidates.
 	if s.meta != nil {
-		go s.matchCandidates(context.Background(), libraryID)
+		go s.matchCandidates(beaconlog.Detach(ctx), libraryID)
 	}
 	return res, nil
 }
@@ -250,7 +282,7 @@ func (s *Service) moveFilePaths(ctx context.Context, libraryID, oldRoot, newRoot
 		if err := s.q.UpdateMovieFilePath(ctx, dbgen.UpdateMovieFilePathParams{Path: moved, ID: f.ID}); err != nil {
 			return err
 		}
-		s.subs.Moved(f.Path, moved)
+		s.subs.Moved(ctx, f.Path, moved)
 		_, _ = s.q.UpdateMoviePath(ctx, dbgen.UpdateMoviePathParams{Path: &moved, UpdatedAt: now, ID: f.MovieID})
 	}
 	return nil

@@ -45,10 +45,10 @@ func (h *Hub) Clients() int {
 // HandleEvent implements events.Handler. It marshals the event to JSON and
 // delivers it to every connected client. Slow clients are dropped (non-blocking
 // send) to prevent one lagging browser from stalling all others.
-func (h *Hub) HandleEvent(_ context.Context, e events.Event) {
+func (h *Hub) HandleEvent(ctx context.Context, e events.Event) {
 	data, err := json.Marshal(e)
 	if err != nil {
-		h.logger.Error("ws: failed to marshal event", "error", err)
+		h.logger.ErrorContext(ctx, "ws: failed to marshal event", "error", err)
 		return
 	}
 
@@ -58,7 +58,7 @@ func (h *Hub) HandleEvent(_ context.Context, e events.Event) {
 		select {
 		case ch <- data:
 		default:
-			h.logger.Warn("ws: client send buffer full — dropping event")
+			h.logger.WarnContext(ctx, "ws: client send buffer full — dropping event")
 		}
 	}
 }
@@ -77,7 +77,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		CompressionMode:    websocket.CompressionContextTakeover,
 	})
 	if err != nil {
-		h.logger.Error("ws: upgrade failed", "error", err)
+		h.logger.WarnContext(r.Context(), "ws: upgrade failed", "error", err)
 		return
 	}
 
@@ -87,14 +87,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.clients[send] = struct{}{}
 	h.mu.Unlock()
 
-	h.logger.Info("ws: client connected", "remote", r.RemoteAddr)
+	h.logger.DebugContext(r.Context(), "ws: client connected", "remote", r.RemoteAddr)
 
 	defer func() {
 		h.mu.Lock()
 		delete(h.clients, send)
 		h.mu.Unlock()
 		close(send)
-		h.logger.Info("ws: client disconnected", "remote", r.RemoteAddr)
+		h.logger.DebugContext(r.Context(), "ws: client disconnected", "remote", r.RemoteAddr)
 	}()
 
 	// readPump discards incoming frames and unblocks when the client closes.
@@ -127,7 +127,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err := conn.Write(wCtx, websocket.MessageText, data)
 			cancel()
 			if err != nil {
-				h.logger.Debug("ws: write error", "error", err)
+				h.logger.DebugContext(r.Context(), "ws: write error", "error", err)
 				return
 			}
 		}

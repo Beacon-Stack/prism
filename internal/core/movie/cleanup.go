@@ -185,12 +185,12 @@ func (s *Service) Cleanup(ctx context.Context, movieID string, paths []string, b
 			if errors.Is(err, recyclebin.ErrNoBin) {
 				return res, err
 			}
-			s.logger.WarnContext(ctx, "clutter could not be moved to the recycle bin", "movie_id", movieID, "path", p, "error", err)
+			s.logger.WarnContext(ctx, "clutter could not be moved to the recycle bin", "movie_id", movieID, "title", movie.Title, "path", p, "error", err)
 			res.Failed = append(res.Failed, CleanupFailure{Path: p, Reason: err.Error()})
 			continue
 		}
 		res.Removed = append(res.Removed, p)
-		s.logger.InfoContext(ctx, "clutter moved to the recycle bin on request", "movie_id", movieID, "path", p, "recycled_to", binPath)
+		s.logger.InfoContext(ctx, "clutter moved to the recycle bin on request", "movie_id", movieID, "title", movie.Title, "path", p, "recycled_to", binPath)
 		// Folders this left empty, up to but not the movie's folder.
 		// os.Remove takes only an empty folder.
 		for dir := filepath.Dir(p); dir != folderOf[p]; dir = filepath.Dir(dir) {

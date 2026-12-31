@@ -190,9 +190,11 @@ func (s *Service) search(ctx context.Context, query plugin.SearchQuery, allowedI
 		rows = kept
 	}
 	if len(rows) == 0 {
+		s.logger.WarnContext(ctx, "search had no indexer to ask", "query", query.Query, "year", query.Year)
 		return Snapshot{Done: true}, nil
 	}
 
+	began := time.Now()
 	minByIndexer := make(map[string]int, len(rows))
 	for _, r := range rows {
 		minByIndexer[r.ID] = int(r.MinSeeders)
@@ -205,6 +207,7 @@ func (s *Service) search(ctx context.Context, query plugin.SearchQuery, allowedI
 		outcomes = make([]Outcome, len(rows))
 		pos      = make(map[string]int, len(rows))
 		errs     []error
+		answers  []string
 	)
 	for i, r := range rows {
 		outcomes[i] = Outcome{IndexerID: r.ID, IndexerName: r.Name, Searching: true}
@@ -230,12 +233,15 @@ func (s *Service) search(ctx context.Context, query plugin.SearchQuery, allowedI
 		go func(row dbgen.IndexerConfig) {
 			defer wg.Done()
 			cfg, _ := rowToConfig(row)
+			start := time.Now()
 			releases, err := s.searchSlotted(ctx, cfg, query, interactive)
+			s.answered(ctx, cfg, "search", err)
 
 			mu.Lock()
 			defer mu.Unlock()
 			o := &outcomes[pos[cfg.ID]]
 			o.Searching = false
+			answers = append(answers, answerText(cfg.Name, len(releases), time.Since(start), err))
 			switch {
 			case err == nil:
 				for _, r := range releases {
@@ -266,7 +272,10 @@ func (s *Service) search(ctx context.Context, query plugin.SearchQuery, allowedI
 		}
 		combined = fmt.Errorf("%d indexer(s) failed: %v", len(errs), msgs)
 	}
-	return snapshot(true), combined
+	final := snapshot(true)
+	s.logger.InfoContext(ctx, "searched indexers", "query", query.Query, "year", query.Year, "results", len(final.Results),
+		"indexers", answers, "duration_ms", time.Since(began).Milliseconds())
+	return final, combined
 }
 
 // searchSlotted waits for the indexer's rate limit, then takes a global

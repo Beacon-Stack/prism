@@ -53,3 +53,24 @@ Rules for a new metric:
 - A count of rows is a gauge, because rows are pruned and go with their movie. A `_total` only goes up, so count the event itself.
 - A scrape calls nothing outside Prism. Health comes from the last check that ran.
 - Durations are in seconds, sizes in bytes, and `_timestamp_seconds` is Unix time.
+
+## Logging
+
+Lines are JSON on standard output, and the last ones are at `/api/v1/system/logs`. The level says who a line is for:
+
+- **ERROR**: needs a person. A library that can't be read, an import that failed for good, refused credentials, a database error, a panic.
+- **WARN**: went wrong and may pass by itself. A failed outside service, a refused request.
+- **INFO**: the story. One line for each thing that was done or changed: verb, object, outcome, with ids and the title. Never inside a loop over items.
+- **DEBUG**: why. Every release considered and the reason it was rejected, each file an import looked at, each call to another service, routine tasks that found nothing to do.
+
+How to write one:
+
+- Use the context forms (`logger.InfoContext(ctx, ...)`). Fields put on the context with `beaconlog.With` (`pulse/pkg/log`) are lost by `logger.Info`. For work that outlives a request, pass `beaconlog.Detach(ctx)`, not `context.Background()`.
+- `cmd/prism/main.go` gives each service a logger with its `component`: `activity`, `api`, `autosearch`, `availability`, `blocklist`, `collections`, `downloader`, `events`, `health`, `importer`, `importlist`, `indexer`, `library`, `mediainfo`, `mediaserver`, `metadata`, `movies`, `notifications`, `pulse`, `quality`, `queue`, `radarr_import`, `recyclebin`, `removal`, `scheduler`, `seeding`, `settings`, `subtitles`, `tags`, `watchsync`, `websocket`. A new service gets one too.
+- Fields: `request_id` and `caller` (`api_key`, `session`, `local`) on API requests; `task` and `run_id` on scheduled runs; `trigger` (what set the work off: `rss`, `automatic`, `manual`, `import_list`, `library_scan`, `pulse_sync`, ...); `grab_id` from a grab to its import; `movie_id`; `indexer`, `download_client`, `media_server` for names; `release` for a release title and `title` for a movie's; `duration_ms`; `error`.
+- Something that can fail again and again goes through `applog.NewFailures`, with a stable key: one line when it starts failing, one when it recovers.
+- Work that changes many things at once runs under `applog.Bulk(ctx)` and ends with one summary at INFO. Lines about a single change use `applog.ChangeLevel(ctx)`.
+- A new HTTP client to another service wraps its transport in `applog.Outbound`.
+- Settings changes are logged by the service that makes them, so the API, the Radarr API and the Pulse sync are all covered.
+
+Never in a log: API keys, passwords, tokens, cookies, `Authorization` values, magnet links, or a URL with its path or query. `applog.Redact` hides them as a last resort; don't count on it. `internal/applog/story_test.go` follows a release from search to import and checks all of this.

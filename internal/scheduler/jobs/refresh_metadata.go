@@ -20,25 +20,19 @@ func RefreshMetadata(movieSvc *movie.Service, q dbgen.Querier, logger *slog.Logg
 		Name:     "refresh_metadata",
 		Interval: 24 * time.Hour,
 		Fn: func(ctx context.Context) error {
-			logger.Info("task started", "task", "refresh_metadata")
 			start := time.Now()
 
 			movies, err := q.ListMonitoredMovies(ctx)
 			if err != nil {
-				logger.Warn("task failed",
-					"task", "refresh_metadata",
-					"error", err,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				failed(ctx, logger, start, err)
 				return err
 			}
 
-			var refreshed, failed int
+			var refreshed, failures int
 			for _, m := range movies {
 				if _, err := movieSvc.RefreshMetadata(ctx, m.ID); err != nil {
 					if errors.Is(err, movie.ErrTMDBNotConfigured) {
-						logger.Info("task skipped: TMDB not configured",
-							"task", "refresh_metadata",
+						logger.InfoContext(ctx, "task skipped: TMDB not configured",
 							"duration_ms", time.Since(start).Milliseconds(),
 						)
 						return nil
@@ -46,26 +40,21 @@ func RefreshMetadata(movieSvc *movie.Service, q dbgen.Querier, logger *slog.Logg
 					if errors.Is(err, movie.ErrNotFound) {
 						continue // deleted mid-run
 					}
-					logger.Warn("metadata refresh failed",
+					logger.WarnContext(ctx, "metadata refresh failed",
 						"movie_id", m.ID,
 						"movie_title", m.Title,
 						"error", err,
 					)
-					failed++
+					failures++
 					continue
 				}
 				refreshed++
 			}
 
-			logger.Info("task finished",
-				"task", "refresh_metadata",
-				"refreshed", refreshed,
-				"failed", failed,
-				"duration_ms", time.Since(start).Milliseconds(),
-			)
+			finished(ctx, logger, start, refreshed+failures, "refreshed", refreshed, "failed", failures)
 			// One movie TMDB no longer has is not a failed run.
-			if failed > 0 && refreshed == 0 {
-				return fmt.Errorf("all %d metadata refreshes failed", failed)
+			if failures > 0 && refreshed == 0 {
+				return fmt.Errorf("all %d metadata refreshes failed", failures)
 			}
 			return nil
 		},

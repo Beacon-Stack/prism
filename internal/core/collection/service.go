@@ -10,8 +10,10 @@ import (
 	"sort"
 	"time"
 
+	beaconlog "github.com/beacon-stack/pulse/pkg/log"
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	"github.com/beacon-stack/prism/internal/core/movie"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
@@ -122,10 +124,10 @@ func (s *Service) SearchAll(ctx context.Context, query string) ([]EntitySearchRe
 	franchises, franchiseErr := s.provider.SearchFranchises(ctx, query)
 
 	if peopleErr != nil {
-		s.logger.Warn("collection search: people search failed", "err", peopleErr)
+		s.logger.WarnContext(ctx, "collection search: people search failed", "error", peopleErr)
 	}
 	if franchiseErr != nil {
-		s.logger.Warn("collection search: franchise search failed", "err", franchiseErr)
+		s.logger.WarnContext(ctx, "collection search: franchise search failed", "error", franchiseErr)
 	}
 	if peopleErr != nil && franchiseErr != nil {
 		return nil, fmt.Errorf("search failed: %w", peopleErr)
@@ -210,8 +212,10 @@ func (s *Service) Create(ctx context.Context, personID int, personType string) (
 		return nil, fmt.Errorf("creating collection: %w", err)
 	}
 
+	s.logger.InfoContext(ctx, "collection created", "collection", row.Name, "collection_id", row.ID, "kind", personType)
+
 	// Kick off a background scan to populate in_library counts.
-	go s.scanAndStoreCounts(context.Background(), row.ID, int(row.PersonID), row.PersonType)
+	go s.scanAndStoreCounts(beaconlog.Detach(ctx), row.ID, int(row.PersonID), row.PersonType)
 
 	return rowToCollection(row), nil
 }
@@ -226,8 +230,8 @@ func (s *Service) scanAndStoreCounts(ctx context.Context, collID string, personI
 	if personType == "franchise" {
 		detail, err := s.provider.GetFranchise(ctx, personID)
 		if err != nil {
-			s.logger.Warn("collection background scan: franchise fetch failed",
-				"collection_id", collID, "err", err)
+			s.logger.WarnContext(ctx, "collection background scan: franchise fetch failed",
+				"collection_id", collID, "error", err)
 			return
 		}
 		items = detail.Parts
@@ -235,8 +239,8 @@ func (s *Service) scanAndStoreCounts(ctx context.Context, collID string, personI
 		var err error
 		items, err = s.provider.GetPersonFilmography(ctx, personID, personType)
 		if err != nil {
-			s.logger.Warn("collection background scan: filmography fetch failed",
-				"collection_id", collID, "err", err)
+			s.logger.WarnContext(ctx, "collection background scan: filmography fetch failed",
+				"collection_id", collID, "error", err)
 			return
 		}
 	}
@@ -252,8 +256,8 @@ func (s *Service) scanAndStoreCounts(ctx context.Context, collID string, personI
 		InLibraryItems: inLibrary,
 		ID:             collID,
 	}); err != nil {
-		s.logger.Warn("collection background scan: count update failed",
-			"collection_id", collID, "err", err)
+		s.logger.WarnContext(ctx, "collection background scan: count update failed",
+			"collection_id", collID, "error", err)
 	}
 }
 
@@ -357,13 +361,18 @@ func (s *Service) Get(ctx context.Context, id string) (*Collection, error) {
 
 // Delete removes a collection record. Returns ErrNotFound if it does not exist.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	if _, err := s.q.GetCollection(ctx, id); err != nil {
+	coll, err := s.q.GetCollection(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return fmt.Errorf("checking collection: %w", err)
 	}
-	return s.q.DeleteCollection(ctx, id)
+	if err := s.q.DeleteCollection(ctx, id); err != nil {
+		return err
+	}
+	s.logger.InfoContext(ctx, "collection deleted", "collection", coll.Name, "collection_id", id)
+	return nil
 }
 
 // AddMissing adds all films in the collection that are not yet in the library.
@@ -373,6 +382,7 @@ func (s *Service) AddMissing(ctx context.Context, id string, req AddMissingReque
 		return AddMissingResult{}, err
 	}
 
+	ctx = applog.Bulk(applog.Trigger(ctx, "collection"))
 	var result AddMissingResult
 	for _, item := range coll.Items {
 		if item.InLibrary {
@@ -394,6 +404,7 @@ func (s *Service) AddMissing(ctx context.Context, id string, req AddMissingReque
 		}
 		result.Added++
 	}
+	s.logger.InfoContext(ctx, "movies added from a collection", "collection_id", id, "added", result.Added, "already_here", result.SkippedDuplicates)
 	return result, nil
 }
 
@@ -406,6 +417,7 @@ func (s *Service) AddSelected(ctx context.Context, id string, req AddSelectedReq
 		return AddMissingResult{}, fmt.Errorf("checking collection: %w", err)
 	}
 
+	ctx = applog.Bulk(applog.Trigger(ctx, "collection"))
 	var result AddMissingResult
 	for _, tmdbID := range req.TMDBIDs {
 		_, addErr := s.movieSvc.Add(ctx, movie.AddRequest{
@@ -424,6 +436,7 @@ func (s *Service) AddSelected(ctx context.Context, id string, req AddSelectedReq
 		}
 		result.Added++
 	}
+	s.logger.InfoContext(ctx, "movies added from a collection", "collection_id", id, "added", result.Added, "already_here", result.SkippedDuplicates)
 	return result, nil
 }
 

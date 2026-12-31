@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/google/uuid"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/core/dbutil"
 	dbgen "github.com/beacon-stack/prism/internal/db/generated"
 )
@@ -34,12 +36,16 @@ type Entry struct {
 
 // Service manages the release blocklist.
 type Service struct {
-	q dbgen.Querier
+	q      dbgen.Querier
+	logger *slog.Logger
 }
+
+// SetLogger gives the service a logger. Without one it logs nothing.
+func (s *Service) SetLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewService creates a new Service.
 func NewService(q dbgen.Querier) *Service {
-	return &Service{q: q}
+	return &Service{q: q, logger: applog.Discard()}
 }
 
 // Add inserts a new blocklist entry. Returns ErrAlreadyBlocklisted if the GUID
@@ -62,6 +68,7 @@ func (s *Service) Add(ctx context.Context, movieID, releaseGUID, releaseTitle, i
 		}
 		return fmt.Errorf("inserting blocklist entry: %w", err)
 	}
+	s.logger.InfoContext(ctx, "release blocklisted", "release", releaseTitle, "movie_id", movieID, "why", notes)
 	return nil
 }
 
@@ -164,6 +171,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.q.DeleteBlocklistEntry(ctx, id); err != nil {
 		return fmt.Errorf("deleting blocklist entry %q: %w", id, err)
 	}
+	s.logger.InfoContext(ctx, "release taken off the blocklist", "blocklist_id", id)
 	return nil
 }
 
@@ -186,5 +194,6 @@ func (s *Service) Clear(ctx context.Context) error {
 	if err := s.q.ClearBlocklist(ctx); err != nil {
 		return fmt.Errorf("clearing blocklist: %w", err)
 	}
+	s.logger.InfoContext(ctx, "blocklist cleared")
 	return nil
 }

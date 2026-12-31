@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/beacon-stack/prism/internal/applog"
 	"github.com/beacon-stack/prism/internal/registry"
 	"github.com/beacon-stack/prism/internal/safedialer"
 	"github.com/beacon-stack/prism/pkg/plugin"
@@ -91,7 +92,7 @@ func New(cfg Config) *Indexer {
 		cfg: cfg,
 		client: &http.Client{
 			Timeout:   30 * time.Second,
-			Transport: safedialer.LANTransport(),
+			Transport: applog.Outbound("indexer", safedialer.LANTransport()),
 		},
 	}
 }
